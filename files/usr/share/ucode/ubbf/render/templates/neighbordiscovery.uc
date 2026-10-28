@@ -127,7 +127,7 @@ function render_config() {
 
 			let retrans_timer = ubbf_to_int(ndp_value(setting, 'RetransTimer'));
 			if (retrans_timer != null)
-				device_state_set(render_state, device, 'retranstime', sprintf('%d', retrans_timer));
+				device_state_set(render_state, device, 'neigh6retranstime', sprintf('%d', retrans_timer));
 
 			let rtr_solicit_interval = ubbf_to_int(ndp_value(setting, 'RtrSolicitationInterval'));
 			if (rtr_solicit_interval != null) {

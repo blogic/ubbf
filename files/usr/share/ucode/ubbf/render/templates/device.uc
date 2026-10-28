@@ -88,8 +88,8 @@ function render_config() {
 
 			if (dev.dadtransmits)
 				uci_set_string(output, 'network.@device[-1].dadtransmits', dev.dadtransmits);
-			if (dev.retranstime)
-				uci_set_string(output, 'network.@device[-1].retranstime', dev.retranstime);
+			if (dev.neigh6retranstime)
+				uci_set_string(output, 'network.@device[-1].neigh6retranstime', dev.neigh6retranstime);
 			if (dev.rtrsolicitinterval)
 				uci_set_string(output, 'network.@device[-1].rtrsolicitinterval', dev.rtrsolicitinterval);
 			if (dev.rtrsolicits != null)
