@@ -108,7 +108,7 @@ function omcproxy_write(rows) {
 		uci_named_section(output, `omcproxy.${name}`, 'proxy');
 		uci_set_string(output, `omcproxy.${name}.uplink`, row.upstream);
 		uci_set_string(output, `omcproxy.${name}.scope`, scopes[row.proxy.Scope] ?? 'global');
-		uci_set_boolean(output, `omcproxy.${name}.fastleave`, ubbf_to_bool(row.proxy.ImmediateLeave));
+		uci_set_boolean(output, `omcproxy.${name}.fast_leave`, ubbf_to_bool(row.proxy.ImmediateLeave));
 
 		for (let param, option in timers) {
 			let value = ubbf_to_int(row.proxy[param]);
