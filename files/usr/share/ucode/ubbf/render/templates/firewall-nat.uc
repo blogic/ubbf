@@ -103,9 +103,10 @@ function generate_port_mappings() {
 }
 
 /**
- * Generates fw4 nptv6 sections from Device.NAT.NPTv6.InterfaceSetting.
- * fw4 takes the device from the netifd interface at each reload, so a
- * row also applies to an interface that comes up later.
+ * Generates fw4 nat sections with target npt from
+ * Device.NAT.NPTv6.InterfaceSetting. Each IP interface has a zone of its
+ * own name, so the zone selects the interface; fw4 takes its device at
+ * each reload, so a row also applies to an interface that comes up later.
  */
 function generate_nptv6() {
 	let settings = ubbf_get(config, 'Device.NAT.NPTv6.InterfaceSetting') ?? {};
@@ -115,11 +116,17 @@ function generate_nptv6() {
 		if (check.status != 'Enabled')
 			continue;
 
-		uci_section(output, 'firewall nptv6');
-		uci_set_string(output, 'firewall.@nptv6[-1].name', `NPTv6-${key}`);
-		uci_set_string(output, 'firewall.@nptv6[-1].network', check.network);
-		uci_set_string(output, 'firewall.@nptv6[-1].internal', check.internal);
-		uci_set_string(output, 'firewall.@nptv6[-1].external', check.external);
+		if (index(render_state.firewall_zones ?? [], check.network) < 0) {
+			log_warn('NPTv6 InterfaceSetting %s: interface %s has no firewall zone', key, check.network);
+			continue;
+		}
+
+		uci_section(output, 'firewall nat');
+		uci_set_string(output, 'firewall.@nat[-1].name', `NPTv6-${key}`);
+		uci_set_string(output, 'firewall.@nat[-1].src', check.network);
+		uci_set_string(output, 'firewall.@nat[-1].target', 'npt');
+		uci_set_string(output, 'firewall.@nat[-1].src_ip', check.internal);
+		uci_set_string(output, 'firewall.@nat[-1].snat_ip', check.external);
 	}
 }
 
