@@ -598,8 +598,8 @@ config_reload(struct blob_buf *report)
 	config_report(cfg, report);
 	blob_buf_free(&config_buf);
 
-	/* At boot the daemon reads the ring before the first apply writes the
-	 * config, and drops it; read it again for the first actions. */
+	/* A daemon that ran without actions dropped the ring lines read so far;
+	 * read the ring again for the first actions. */
 	if (!had_actions && cfg->action_count)
 		input_replay();
 

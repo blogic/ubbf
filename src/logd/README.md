@@ -184,10 +184,11 @@ error to `Error`.
 ## Input
 
 The daemon reads the logd ring at start. When a reload brings the first
-actions, it reads the ring again: at boot the daemon starts before the first
-apply writes its config, and would else drop the boot messages. A remote
-output that is not connected yet, for example before the network has a route
-to the server, keeps these lines in its queue.
+actions to a daemon that ran without any, it reads the ring again, so the new
+actions also get the lines logged before. At boot the apply writes the config
+before it starts the daemon, so the first read of the ring already has the
+actions. A remote output that is not connected yet, for example before the
+network has a route to the server, keeps these lines in its queue.
 
 ## Tests
 
