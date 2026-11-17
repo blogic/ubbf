@@ -12,9 +12,9 @@ syslog-ng and the ucode `ubbf-syslog-bridge`.
   `/var/run/ubbf-logd/config.json` and calls `ubus call ubbf-logd reload`.
   The daemon runs only while an action has a destination.
 - The daemon runs as root in a ujail (`modules/syslog/files/etc/init.d/ubbf-logd`):
-  it sees `/etc/ssl/certs`, `/etc/ubbf` and its config directory read-only,
-  and `/var/log` and `/var/run/ubbf-syslog` writable, and keeps only
-  `CAP_NET_BIND_SERVICE`.
+  it sees `/etc/ssl/certs`, `/etc/ubbf`, `/etc/TZ` and its config directory
+  read-only, and `/var/log` and `/var/run/ubbf-syslog` writable, and keeps
+  only `CAP_NET_BIND_SERVICE`.
 
 ## Command line
 
@@ -104,6 +104,10 @@ pattern at set time.
 | `PID` | process id |
 | `MSGHDR` | `PROGRAM[PID]: ` or `PROGRAM: ` |
 | `MSG`, `MESSAGE` | message text |
+
+`DATE` and `ISODATE` use the time zone in `/etc/TZ` at the time the daemon
+formats the line, also for a line that then waits in a queue. The musl of
+OpenWrt reads that file for each line, so a new zone needs no restart.
 
 Any other text, including an unknown macro, is copied as it is. With
 `escape`, the characters `'`, `"` and `\` in `MSG` get a backslash.

@@ -24,6 +24,7 @@ start_service() {
 	procd_add_jail_mount "$PROG"
 	procd_add_jail_mount /lib/ /usr/lib/
 	procd_add_jail_mount /etc/ssl/certs/ /etc/ubbf/
+	procd_add_jail_mount /etc/TZ
 	procd_add_jail_mount "$CONF_DIR/"
 	procd_add_jail_mount_rw "$LOG_DIR/" "$SOCKET_DIR/"
 	procd_set_param capabilities /etc/capabilities/ubbf-logd.json
