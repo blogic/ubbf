@@ -45,6 +45,7 @@ namespace_run() {
 		export CURL_LOG=/tmp/curl-args.log
 		export RESOLVEIP_LOG=/tmp/resolveip.log RESOLVEIP_V6=acs6.example.com
 		export SM_LOG=/tmp/ubbf/sm.log SM_LIST=/tmp/ubbf/sm-list.json
+		export IW_LOG=/tmp/iw.log IW_REG=/tmp/iw-reg
 		exec utest "$@"' sh "$PWD" "$sysfs" "$@"
 }
 

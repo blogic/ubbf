@@ -3,7 +3,8 @@
 import * as nl80211 from 'nl80211';
 import * as ubus from 'ubus';
 import * as ubbf from 'ubbf';
-import { cache_call } from 'ubbf';
+import { popen } from 'fs';
+import { cache_call, cache_invalidate } from 'ubbf';
 import { instance_number, instance_rows } from 'ubbf';
 import { phy_radio_restrict, radio_bands } from 'ubbf.utils.wifi_radio';
 
@@ -100,6 +101,52 @@ function phys_fetch() {
  */
 export function phys_get() {
 	return cache_call(phys_fetch);
+};
+
+const REGULATORY_POLL_MS = 100;
+const REGULATORY_WAIT_MS = 2000;
+const REGULATORY_COUNTRY_RE = /^country ([^:]+):/;
+
+/**
+ * @returns {string|null} The country of the global regulatory domain, which
+ *                        `iw reg get` names before any domain of a wiphy
+ */
+export function regulatory_country_get() {
+	let p = popen([ 'iw', 'reg', 'get' ]);
+	if (!p)
+		return null;
+
+	let out = p.read('all');
+	p.close();
+
+	return match(out, REGULATORY_COUNTRY_RE)?.[1];
+};
+
+/**
+ * Sets the global regulatory domain to a country, as wifi-scripts do for
+ * each radio, and waits until the kernel reports it. A wiphy dump read
+ * after a change holds the channels and power limits of that country.
+ *
+ * @param {string} country - Country code, such as 'DE'
+ * @param {number} [wait_ms] - Longest wait for the kernel, 2 s by default
+ * @returns {boolean} True where the kernel reports the country
+ */
+export function regulatory_country_set(country, wait_ms) {
+	if (regulatory_country_get() == country)
+		return true;
+	if (system([ 'iw', 'reg', 'set', country ]) != 0)
+		return false;
+
+	for (let waited = 0; waited < (wait_ms ?? REGULATORY_WAIT_MS); waited += REGULATORY_POLL_MS) {
+		sleep(REGULATORY_POLL_MS);
+		if (regulatory_country_get() != country)
+			continue;
+
+		cache_invalidate(phys_fetch);
+		return true;
+	}
+
+	return false;
 };
 
 function stations_table(ap_instance) {

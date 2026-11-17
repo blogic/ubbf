@@ -1,6 +1,6 @@
 'use strict';
 
-import { radio_address_derive } from 'ubbf';
+import { radio_address_derive, to_bool } from 'ubbf';
 
 const BAND_ORDER = [ '2g', '5g', '6g' ];
 
@@ -642,4 +642,25 @@ export function radio_path_by_name(radios, name) {
 export function radio_country(radio) {
 	let country = substr(radio?.RegulatoryDomain ?? '', 0, 2);
 	return country ? uc(country) : null;
+};
+
+/**
+ * Finds the country of the one regulatory domain that Linux keeps for all
+ * radios: that of the enabled radio with the lowest instance number that
+ * names one.
+ *
+ * @param {object} radios - Device.WiFi.Radio instances by instance number
+ * @returns {string|null} The country, or null where no enabled radio names one
+ */
+export function radios_country(radios) {
+	for (let inst in sort(keys(radios ?? {}), (a, b) => +a - +b)) {
+		if (!to_bool(radios[inst]?.Enable))
+			continue;
+
+		let country = radio_country(radios[inst]);
+		if (country)
+			return country;
+	}
+
+	return null;
 };

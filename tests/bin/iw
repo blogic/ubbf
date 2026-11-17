@@ -1,0 +1,34 @@
+#!/bin/sh
+# Stand-in for iw: the country of the global regulatory domain is in $IW_REG,
+# "00" while that file is absent. "reg set" logs its arguments to $IW_LOG.
+# The kernel ignores the set where $IW_REG.ignore exists, and reports it only
+# at the Nth "reg get" after it where $IW_REG.delay holds N.
+case "$1 $2" in
+"reg get")
+	if [ -f "$IW_REG.pending" ]; then
+		read -r country count < "$IW_REG.pending"
+		if [ "$count" -le 1 ]; then
+			echo "$country" > "$IW_REG"
+			rm -f "$IW_REG.pending"
+		else
+			echo "$country $((count - 1))" > "$IW_REG.pending"
+		fi
+	fi
+	printf 'global\ncountry %s: DFS-UNSET\n\t(2402 - 2482 @ 40), (N/A, 20), (N/A)\n' "$(cat "$IW_REG" 2> /dev/null || echo 00)"
+	;;
+"reg set")
+	echo "reg set $3" >> "$IW_LOG"
+	if [ -e "$IW_REG.ignore" ]; then
+		:
+	elif [ -f "$IW_REG.delay" ]; then
+		echo "$3 $(cat "$IW_REG.delay")" > "$IW_REG.pending"
+	else
+		echo "$3" > "$IW_REG"
+	fi
+	;;
+*)
+	echo "$*" >> "$IW_LOG"
+	exit 1
+	;;
+esac
+exit 0

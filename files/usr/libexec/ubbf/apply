@@ -5,7 +5,9 @@ import { access, readfile, writefile, lsdir, unlink, mkdir } from 'fs';
 import { generate } from 'ubbf.render.renderer';
 import * as services from 'ubbf.render.services';
 import { effects_run } from 'ubbf.render.effects';
-import { log_init, log_info, log_err } from 'ubbf';
+import { radios_country } from 'ubbf.utils.wifi_radio';
+import { regulatory_country_set } from 'ubbf.utils.wifi';
+import { log_init, log_info, log_warn, log_err } from 'ubbf';
 import { uci_change_update } from 'ubbf';
 
 log_init('ubbf-apply');
@@ -70,6 +72,12 @@ if (!config) {
 	log_err('invalid JSON in %s', config_path);
 	exit(1);
 }
+
+// The render checks each radio against the channels and power limits of the
+// regulatory domain in force; at boot that is the world domain, without 6 GHz.
+let country = dry_run ? null : radios_country(config.Device?.WiFi?.Radio);
+if (country && !regulatory_country_set(country))
+	log_warn('the kernel does not report country %s; rendering under the domain in force', country);
 
 let logs = [];
 let result = generate(config, logs);
