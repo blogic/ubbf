@@ -37,10 +37,13 @@ add_executable(ubbf-logd-test
 	frame.c
 	template.c
 	filter.c
+	output.c
+	tls.c
 )
 
 target_include_directories(ubbf-logd-test PRIVATE include)
 target_compile_options(ubbf-logd-test PRIVATE -Wall -Werror)
+target_link_libraries(ubbf-logd-test ${ubox} ${CMAKE_DL_LIBS})
 
 enable_testing()
 add_test(NAME ubbf-logd-test COMMAND ubbf-logd-test)

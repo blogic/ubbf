@@ -85,12 +85,6 @@ output_error_set(struct output *o, const char *fmt, ...)
 	va_end(ap);
 }
 
-static bool
-output_is_stream(struct output *o)
-{
-	return o->type == OUTPUT_TCP || o->type == OUTPUT_TLS;
-}
-
 static void
 retry_schedule(struct output *o)
 {
@@ -245,6 +239,36 @@ stream_send(struct output *o, const char *line, size_t len)
 }
 
 static void
+udp_send(struct output *o, const char *line, size_t len)
+{
+	if (send(o->fd, line, len, 0) < 0) {
+		output_error_set(o, "send: %s", strerror(errno));
+		o->dropped++;
+		return;
+	}
+
+	o->sent++;
+}
+
+static bool
+remote_ready(struct output *o)
+{
+	if (o->state != OUTPUT_CONNECTED)
+		return false;
+
+	return o->type == OUTPUT_UDP ? o->fd >= 0 : o->out != NULL;
+}
+
+static void
+remote_send(struct output *o, const char *line, size_t len)
+{
+	if (o->type == OUTPUT_UDP)
+		udp_send(o, line, len);
+	else
+		stream_send(o, line, len);
+}
+
+static void
 queue_flush(struct output *o)
 {
 	struct queued_line *q;
@@ -254,7 +278,7 @@ queue_flush(struct output *o)
 		list_del(&q->list);
 		o->queue_lines--;
 		o->queue_bytes -= q->len;
-		stream_send(o, q->data, q->len);
+		remote_send(o, q->data, q->len);
 		free(q);
 	}
 }
@@ -351,9 +375,7 @@ output_connected(struct output *o)
 	o->state = OUTPUT_CONNECTED;
 	o->error[0] = 0;
 	o->retry_delay = RETRY_MIN_MS;
-
-	if (output_is_stream(o))
-		queue_flush(o);
+	queue_flush(o);
 }
 
 static void
@@ -737,23 +759,6 @@ file_write(struct output *o, const char *line, size_t len, bool newline)
 }
 
 static void
-udp_write(struct output *o, const char *line, size_t len)
-{
-	if (o->fd < 0 || o->state != OUTPUT_CONNECTED) {
-		o->dropped++;
-		return;
-	}
-
-	if (send(o->fd, line, len, 0) < 0) {
-		output_error_set(o, "send: %s", strerror(errno));
-		o->dropped++;
-		return;
-	}
-
-	o->sent++;
-}
-
-static void
 output_connect(struct output *o)
 {
 	switch (o->type) {
@@ -914,13 +919,10 @@ output_write(struct output *o, const char *line, size_t len)
 		return;
 
 	case OUTPUT_UDP:
-		udp_write(o, line, len);
-		return;
-
 	case OUTPUT_TCP:
 	case OUTPUT_TLS:
-		if (o->out && o->state == OUTPUT_CONNECTED)
-			stream_send(o, line, len);
+		if (remote_ready(o))
+			remote_send(o, line, len);
 		else
 			queue_push(o, line, len);
 		return;
@@ -937,7 +939,7 @@ output_status_add(struct output *o, struct blob_buf *b, const char *name)
 	blobmsg_add_u64(b, "sent", o->sent);
 	blobmsg_add_u64(b, "dropped", o->dropped);
 
-	if (output_is_stream(o))
+	if (o->type != OUTPUT_FILE)
 		blobmsg_add_u32(b, "queued", o->queue_lines);
 
 	if (o->error[0])

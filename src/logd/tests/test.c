@@ -1,13 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Copyright (C) 2026 John Crispin <john@phrozen.org> */
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <syslog.h>
+#include <unistd.h>
+
+#include <libubox/ulog.h>
+#include <libubox/uloop.h>
 
 #include "filter.h"
 #include "frame.h"
 #include "msg.h"
+#include "output.h"
 #include "template.h"
 
 static int failures;
@@ -235,9 +244,160 @@ test_control_chars(void)
 	CHECK_STR(msg.text, "\xc3\xbc");
 }
 
+#define QUEUE_LINES	1000
+#define QUEUE_BYTES	(256 * 1024)
+
+static int
+udp_sink_open(int *port)
+{
+	struct sockaddr_in sin = {
+		.sin_family = AF_INET,
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+	};
+	socklen_t len = sizeof(sin);
+	int fd;
+
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+
+	if (fd < 0)
+		return -1;
+
+	if (bind(fd, (struct sockaddr *)&sin, sizeof(sin)) ||
+	    getsockname(fd, (struct sockaddr *)&sin, &len)) {
+		close(fd);
+		return -1;
+	}
+
+	*port = ntohs(sin.sin_port);
+
+	return fd;
+}
+
+static int
+udp_sink_read(int fd, int first)
+{
+	char buf[64], want[64];
+	int i = first;
+	ssize_t n;
+
+	while ((n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT)) >= 0) {
+		buf[n] = 0;
+		snprintf(want, sizeof(want), "line %d", i++);
+		CHECK_STR(buf, want);
+	}
+
+	return i - first;
+}
+
+static struct output *
+udp_output_get(int port)
+{
+	output_mark_unused();
+
+	return output_get(OUTPUT_UDP, NULL, "127.0.0.1", port, NULL, NULL, false);
+}
+
+static void
+lines_write(struct output *o, int first, int count)
+{
+	char line[32];
+	int i;
+
+	for (i = first; i < first + count; i++)
+		output_write(o, line, snprintf(line, sizeof(line), "line %d", i));
+}
+
+static int
+status_queued(struct output *o)
+{
+	static const struct blobmsg_policy policy = { "queued", BLOBMSG_TYPE_INT32 };
+	struct blob_buf b = { 0 };
+	struct blob_attr *queued;
+	int ret = -1;
+
+	blob_buf_init(&b, 0);
+	output_status_add(o, &b, "remote");
+	blobmsg_parse_attr(&policy, 1, &queued, blob_data(b.head));
+
+	if (queued)
+		ret = blobmsg_get_u32(queued);
+
+	blob_buf_free(&b);
+
+	return ret;
+}
+
+static void
+test_udp_queue(void)
+{
+	struct output *o;
+	int fd, port;
+
+	fd = udp_sink_open(&port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	o = udp_output_get(port);
+	lines_write(o, 0, 100);
+	CHECK(o->state == OUTPUT_CONNECTING);
+	CHECK(status_queued(o) == 100);
+	CHECK(o->sent == 0 && o->dropped == 0);
+	CHECK(udp_sink_read(fd, 0) == 0);
+
+	output_sweep();
+	CHECK(o->state == OUTPUT_CONNECTED);
+	lines_write(o, 100, 1);
+	CHECK(status_queued(o) == 0);
+	CHECK(o->sent == 101 && o->dropped == 0);
+	CHECK(udp_sink_read(fd, 0) == 101);
+
+	output_free_all();
+	close(fd);
+}
+
+static void
+test_udp_queue_cap(void)
+{
+	char line[1000];
+	struct output *o;
+	int fd, port, i;
+
+	fd = udp_sink_open(&port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	o = udp_output_get(port);
+	lines_write(o, 0, QUEUE_LINES + 1);
+	CHECK(o->queue_lines == QUEUE_LINES && o->dropped == 1);
+
+	output_sweep();
+	CHECK(o->sent == QUEUE_LINES && o->dropped == 1);
+	/* The receive buffer can hold fewer datagrams than the queue. */
+	CHECK(udp_sink_read(fd, 1) > 0);
+	output_free_all();
+
+	o = udp_output_get(port);
+	memset(line, 'x', sizeof(line));
+
+	for (i = 0; i < 300; i++)
+		output_write(o, line, sizeof(line));
+
+	CHECK(o->queue_lines == QUEUE_BYTES / sizeof(line));
+	CHECK(o->dropped == 300 - QUEUE_BYTES / sizeof(line));
+	output_free_all();
+	close(fd);
+}
+
 int
 main(void)
 {
+	ulog_open(ULOG_STDIO, LOG_DAEMON, "ubbf-logd-test");
+	uloop_init();
+
 	test_local();
 	test_frames();
 	test_framing();
@@ -245,6 +405,10 @@ main(void)
 	test_filters();
 	test_invalid_pattern();
 	test_control_chars();
+	test_udp_queue();
+	test_udp_queue_cap();
+
+	uloop_done();
 
 	if (failures) {
 		fprintf(stderr, "%d checks failed\n", failures);

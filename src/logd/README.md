@@ -145,12 +145,17 @@ octet counting of RFC 5425, `MSG-LEN SP SYSLOG-MSG`.
 - A host name is resolved in a child process, so a name server that does
   not answer does not stop the daemon. Resolution and connection together
   time out after 10 s.
-- UDP, TCP and TLS try again after 1 s, doubling up to 30 s. While the
-  destination is down, up to 1000 lines or 256 KiB wait in a queue for TCP
-  and TLS; then the oldest line is dropped.
+- UDP, TCP and TLS try again after 1 s, doubling up to 30 s. While a UDP,
+  TCP or TLS output is not connected, up to 1000 lines or 256 KiB wait in its
+  queue; then the oldest line is dropped. At the connect the queued lines go
+  out in their order, before the next line.
+- A UDP output is connected once `connect()` finds a route to the address.
 - TCP keepalive finds a peer that went away silently after about 90 s.
 - `sent` counts a line once it left the stream buffers; lines still in the
-  buffers when a connection closes count as `dropped`.
+  buffers when a connection closes count as `dropped`. For UDP, `sent` counts
+  a datagram that `send()` took; nothing tells whether the server got it.
+- `dropped` also counts a line that the full queue dropped, and for UDP a
+  line that `send()` refused. `queued` is the number of lines in the queue.
 - A TLS output whose context fails (no TLS backend, certificate not
   loadable) is in state `error` and tries again with the same backoff, and
   at once on each reload. A TLS listener tries again every 5 s.
@@ -169,7 +174,8 @@ octet counting of RFC 5425, `MSG-LEN SP SYSLOG-MSG`.
   see it.
 - `ubus call ubbf-logd status`: the logd input, the state of each action
   output (`connecting`, `connected`, `unreachable`, `error`, with `sent`,
-  `dropped`, `queued` and `error`), and each listener.
+  `dropped` and `error`, and `queued` for a remote output), and each
+  listener.
 
 `modules/syslog/handler.uc` maps an `unreachable` remote to
 `LogRemote.Status = Error_Unreachable`, and an `error` remote or an action
@@ -179,15 +185,22 @@ error to `Error`.
 
 The daemon reads the logd ring at start. When a reload brings the first
 actions, it reads the ring again: at boot the daemon starts before the first
-apply writes its config, and would else drop the boot messages.
+apply writes its config, and would else drop the boot messages. A remote
+output that is not connected yet, for example before the network has a route
+to the server, keeps these lines in its queue.
 
 ## Tests
 
-`tests/test.c` checks the message parser, the framing, the templates and
-the filters on the host:
+`tests/test.c` checks the message parser, the framing, the templates, the
+filters and the queue of a UDP output on the host. The queue test sends to a
+UDP socket on 127.0.0.1.
 
 ```
 cmake -B build -DCMAKE_C_FLAGS=-D_GNU_SOURCE . && make -C build ubbf-logd-test && (cd build && ctest)
 ```
+
+The test builds `output.c`, which needs `libubox/ustream-ssl.h`. Where the
+host has no libustream-ssl headers, copy the header into `<dir>/libubox/` and
+add `-I<dir>` to `CMAKE_C_FLAGS`.
 
 The testbed suite `syslog` checks the daemon on a DUT.
