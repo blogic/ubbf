@@ -110,6 +110,8 @@ service reloads
 
 The render itself changes nothing on the device. `apply --dry-run` (the validation that bbf-device runs before every apply, `bbf-cli apply -n` and `config_validate()`) runs the same render and prints the UCI batch, the logs, the services and the effects as JSON, then exits. A real apply writes the logs to syslog instead, each at its level under the ident `ubbf-apply`, right after the render; a dry run writes none. The printed batch masks each value that a template sets with `uci_set_secret()`; the batch of a real apply holds the values. Only a real apply runs the effects, with `effects_run()`, after the UCI copy and before the service loop: a daemon that an effect reloads then reads its new UCI.
 
+The UCI copy writes each file of the render to a temporary name in `/var/run/uci` that starts with a dot, renames it over the old file, and then removes the packages that the new render lacks. libuci reads `/etc/config/<package>` where `/var/run/uci/<package>` does not exist, so a reader during the copy, for example a netifd reload, finds the old or the new render of each package. libuci loads no package whose name starts with a dot (`uci_file_load()`), and `reload_config` and `VendorConfigFile` skip such names.
+
 bbf-device (`device/lifecycle.uc`) runs both as children of its event
 loop, so it answers its other ubus methods while either runs. The `apply`
 method replies after its dry-run (`popen_async()`, a deferred reply); dry-runs

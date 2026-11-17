@@ -1,0 +1,39 @@
+#!/bin/sh
+# Stand-in for cp in tests/apply-run-uci.uc. A copy into /var/run/uci appends
+# its destination to $RUN_UCI_LOG and, before and after the copy, what a reader
+# finds under each name of $RUN_UCI_WATCH: "new" (the render in
+# /tmp/ubbf/shadow), "old" (the file in $RUN_UCI_OLD), "missing" or "other".
+# A copy to a temporary name of the package $RUN_UCI_FAIL fails.
+for dest; do :; done
+case "$dest" in
+/var/run/uci | /var/run/uci/*) ;;
+*) exec /bin/cp "$@" ;;
+esac
+
+reads_log() {
+	for name in $RUN_UCI_WATCH; do
+		file=/var/run/uci/$name
+		if [ ! -e "$file" ]; then
+			state=missing
+		elif cmp -s "$file" "/tmp/ubbf/shadow/$name"; then
+			state=new
+		elif cmp -s "$file" "$RUN_UCI_OLD/$name"; then
+			state=old
+		else
+			state=other
+		fi
+		echo "$1 $name $state" >> "$RUN_UCI_LOG"
+	done
+}
+
+echo "copy $dest" >> "$RUN_UCI_LOG"
+reads_log before
+if [ -n "$RUN_UCI_FAIL" ]; then
+	case "${dest##*/}" in
+	".$RUN_UCI_FAIL".*) exit 1 ;;
+	esac
+fi
+/bin/cp "$@"
+rc=$?
+reads_log after
+exit $rc

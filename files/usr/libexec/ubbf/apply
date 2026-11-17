@@ -1,7 +1,7 @@
 #!/usr/bin/ucode --
 'use strict';
 
-import { access, readfile, writefile, lsdir, unlink, mkdir } from 'fs';
+import { access, readfile, writefile, lsdir, unlink, mkdir, rename, stat, error as fs_error } from 'fs';
 import { generate } from 'ubbf.render.renderer';
 import * as services from 'ubbf.render.services';
 import { effects_run } from 'ubbf.render.effects';
@@ -36,6 +36,42 @@ function batch_packages(batch) {
 	}
 
 	return uniq(packages);
+}
+
+/**
+ * Replaces the render in /var/run/uci with the files of a directory.
+ *
+ * libuci reads /etc/config/<package> where /var/run/uci/<package> does not
+ * exist, so no file is removed before its replacement: each one is renamed
+ * over the old one from a name that starts with a dot, which no reader takes
+ * for a package. The directory stays in place: jailed daemons bind-mount it.
+ *
+ * @param {string} dir - Directory of the new render
+ */
+function run_uci_replace(dir) {
+	if (!access(RUN_UCI, 'r'))
+		mkdir(RUN_UCI, 0755);
+
+	let names = filter(lsdir(dir) ?? [],
+		(name) => substr(name, 0, 1) != '.' && stat(`${dir}/${name}`)?.type == 'file');
+	let staged = {};
+
+	for (let name in names) {
+		let tmp = `${RUN_UCI}/.${name}.ubbf-new`;
+		unlink(tmp);
+		if (system([ 'cp', `${dir}/${name}`, tmp ]) == 0)
+			staged[name] = tmp;
+		else
+			log_err('could not copy %s to %s', name, RUN_UCI);
+	}
+
+	for (let name, tmp in staged)
+		if (!rename(tmp, `${RUN_UCI}/${name}`))
+			log_err('could not replace %s/%s: %s', RUN_UCI, name, fs_error());
+
+	for (let name in lsdir(RUN_UCI) ?? [])
+		if (index(names, name) < 0)
+			unlink(`${RUN_UCI}/${name}`);
 }
 
 for (let arg in ARGV) {
@@ -133,13 +169,7 @@ try {
 	log_err('uci change tracking failed: %s', e);
 }
 
-// The directory is cleared in place: jailed daemons bind-mount it, and a
-// recreated directory would leave them with the deleted one.
-if (!access(RUN_UCI, 'r'))
-	mkdir(RUN_UCI, 0755);
-for (let name in lsdir(RUN_UCI) ?? [])
-	unlink(`${RUN_UCI}/${name}`);
-system(sprintf("cp %s/* %s/", TMP_SHADOW, RUN_UCI));
+run_uci_replace(TMP_SHADOW);
 
 // After the UCI copy, so that a daemon an effect reloads reads its new UCI.
 effects_run(result.effects);
