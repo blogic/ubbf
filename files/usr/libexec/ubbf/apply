@@ -15,6 +15,7 @@ log_init('ubbf-apply');
 const SHADOW_DIR = '/etc/ubbf/shadow';
 const TMP_SHADOW = '/tmp/ubbf/shadow';
 const RUN_UCI = '/var/run/uci';
+const LOG_BY_LEVEL = { warning: log_warn, error: log_err, info: log_info };
 
 let dry_run = false;
 let config_path;
@@ -91,6 +92,9 @@ if (dry_run) {
 	});
 	exit(0);
 }
+
+for (let entry in result.logs)
+	LOG_BY_LEVEL[entry.level]('%s', entry.msg);
 
 log_info('applying config');
 
