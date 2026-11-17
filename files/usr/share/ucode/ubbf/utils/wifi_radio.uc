@@ -633,3 +633,13 @@ export function radio_path_by_name(radios, name) {
 
 	return null;
 };
+
+/**
+ * @param {object} radio - Device.WiFi.Radio instance
+ * @returns {string|null} The country of its RegulatoryDomain in upper case,
+ *                        as the wireless config names it, or null for none
+ */
+export function radio_country(radio) {
+	let country = substr(radio?.RegulatoryDomain ?? '', 0, 2);
+	return country ? uc(country) : null;
+};

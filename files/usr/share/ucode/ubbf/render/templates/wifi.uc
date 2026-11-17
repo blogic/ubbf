@@ -225,11 +225,9 @@ function render_config() {
 		let htmode = ubbf.clamp_htmode(requested_std, requested_bw, max_std, max_bw);
 		uci_set_string(output, `wireless.${radio_name}.htmode`, htmode);
 
-		if (radio_data.RegulatoryDomain) {
-			let country = substr(radio_data.RegulatoryDomain, 0, 2);
-			if (country)
-				uci_set_string(output, `wireless.${radio_name}.country`, uc(country));
-		}
+		let country = wifi_radio.radio_country(radio_data);
+		if (country)
+			uci_set_string(output, `wireless.${radio_name}.country`, country);
 
 		// A render can run before the phy is registered, and the power is
 		// a percentage of a cap that is only known then. Write nothing in
