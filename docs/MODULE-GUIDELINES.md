@@ -1111,7 +1111,7 @@ The template can write to a UCI package that no other template renders. In this 
 
 ### Step 6: Control the Service
 
-To enable or disable a service, call `services.set_enabled(name, enable)` in the template. `render/services.uc` needs no change. After the UCI commit, `apply` enables and starts each service with `true`, and disables and stops each service with `false`. Then it runs `reload_config`. Source: `set_enabled()` in `render/services.uc` and `files/usr/libexec/ubbf/apply`.
+To enable or disable a service, call `services.set_enabled(name, enable)` in the template. `render/services.uc` needs no change. After the UCI commit, `apply` enables and starts each service with `true`, and disables and stops each service with `false`. Then it runs `reload_config`. A service starts with the hostname and the time zone of the render: where the render of `system` changed, `apply` reloads system before the services. Source: `set_enabled()` in `render/services.uc` and `files/usr/libexec/ubbf/apply`.
 
 ## Runtime Rows Next to Persisted Rows
 

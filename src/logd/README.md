@@ -107,7 +107,10 @@ pattern at set time.
 
 `DATE` and `ISODATE` use the time zone in `/etc/TZ` at the time the daemon
 formats the line, also for a line that then waits in a queue. The musl of
-OpenWrt reads that file for each line, so a new zone needs no restart.
+OpenWrt reads that file for each line, so a new zone needs no restart. The
+`HOST` of a local line is the host name at that time too. At boot the apply
+sets the host name and the zone of its render before it starts the daemon, so
+the lines of the logd ring that the daemon reads at its start get them.
 
 Any other text, including an unknown macro, is copied as it is. With
 `escape`, the characters `'`, `"` and `\` in `MSG` get a backslash.

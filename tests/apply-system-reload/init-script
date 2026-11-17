@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stand-in for an init script and for reload_config in
+# tests/apply-system-reload.uc. Each call appends its name, its arguments and
+# what it finds to $SYSTEM_RELOAD_LOG: whether /var/run/uci/system holds the
+# render of /tmp/ubbf/shadow/system, and whether the render effect has written
+# $SYSTEM_RELOAD_EFFECT.
+render=other
+cmp -s /var/run/uci/system /tmp/ubbf/shadow/system && render=new
+effect=absent
+[ -e "$SYSTEM_RELOAD_EFFECT" ] && effect=present
+echo "${0##*/}${*:+ $*} render=$render effect=$effect" >> "$SYSTEM_RELOAD_LOG"
