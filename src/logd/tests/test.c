@@ -281,7 +281,7 @@ send(int fd, const void *buf, size_t len, int flags)
 }
 
 static int
-udp_sink_bind(int port)
+sink_bind(int type, int port)
 {
 	struct sockaddr_in sin = {
 		.sin_family = AF_INET,
@@ -290,7 +290,7 @@ udp_sink_bind(int port)
 	};
 	int fd;
 
-	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	fd = socket(AF_INET, type | SOCK_CLOEXEC, 0);
 
 	if (fd < 0)
 		return -1;
@@ -304,13 +304,13 @@ udp_sink_bind(int port)
 }
 
 static int
-udp_sink_open(int *port)
+sink_open(int type, int *port)
 {
 	struct sockaddr_in sin;
 	socklen_t len = sizeof(sin);
 	int fd;
 
-	fd = udp_sink_bind(0);
+	fd = sink_bind(type, 0);
 
 	if (fd < 0)
 		return -1;
@@ -385,7 +385,7 @@ test_udp_queue(void)
 	struct output *o;
 	int fd, port;
 
-	fd = udp_sink_open(&port);
+	fd = sink_open(SOCK_DGRAM, &port);
 	CHECK(fd >= 0);
 
 	if (fd < 0)
@@ -416,7 +416,7 @@ test_udp_queue_cap(void)
 	struct output *o;
 	int fd, port, i;
 
-	fd = udp_sink_open(&port);
+	fd = sink_open(SOCK_DGRAM, &port);
 	CHECK(fd >= 0);
 
 	if (fd < 0)
@@ -450,7 +450,7 @@ test_udp_send_full(void)
 	struct output *o;
 	int fd, port, calls;
 
-	fd = udp_sink_open(&port);
+	fd = sink_open(SOCK_DGRAM, &port);
 	CHECK(fd >= 0);
 
 	if (fd < 0)
@@ -516,7 +516,7 @@ test_udp_send_full_cap(void)
 	struct output *o;
 	int fd, port, calls;
 
-	fd = udp_sink_open(&port);
+	fd = sink_open(SOCK_DGRAM, &port);
 	CHECK(fd >= 0);
 
 	if (fd < 0)
@@ -580,7 +580,7 @@ test_udp_send_error(void)
 {
 	int fd, port;
 
-	fd = udp_sink_open(&port);
+	fd = sink_open(SOCK_DGRAM, &port);
 	CHECK(fd >= 0);
 
 	if (fd < 0)
@@ -616,7 +616,7 @@ test_udp_send_error_event(void)
 	char want[128];
 	int fd, port;
 
-	fd = udp_sink_open(&port);
+	fd = sink_open(SOCK_DGRAM, &port);
 	CHECK(fd >= 0);
 
 	if (fd < 0)
@@ -629,7 +629,7 @@ test_udp_send_error_event(void)
 	sent = o->sent;
 	dropped = o->dropped;
 
-	fd = udp_sink_bind(port);
+	fd = sink_bind(SOCK_DGRAM, port);
 	CHECK(fd >= 0);
 	send_fail_set(0, EAGAIN);
 	lines_write(o, 0, 3);
@@ -656,7 +656,7 @@ test_udp_sndbuf(void)
 	struct output *o;
 	int fd, port, size = 0;
 
-	fd = udp_sink_open(&port);
+	fd = sink_open(SOCK_DGRAM, &port);
 	CHECK(fd >= 0);
 
 	if (fd < 0)
@@ -669,6 +669,158 @@ test_udp_sndbuf(void)
 	CHECK(size == UDP_SNDBUF);
 
 	output_free_all();
+	close(fd);
+}
+
+static struct {
+	struct uloop_fd fd;
+	int wfd;
+	struct uloop_fd *watch;
+	bool ran;
+} reload;
+
+/* epoll_wait() gives the ready fds in the order they became ready, so the
+ * reload pipe, readable before the output starts, runs first in the batch. */
+static void
+reload_cb(struct uloop_fd *fd, unsigned int events)
+{
+	char c;
+
+	CHECK(read(fd->fd, &c, 1) == 1);
+	CHECK(reload.watch->registered);
+	reload.ran = true;
+
+	/* uloop dropped the registration and keeps its event for the batch. */
+	if (!reload.watch->registered)
+		return;
+
+	output_mark_unused();
+	output_sweep();
+}
+
+static bool
+reload_start(void)
+{
+	int p[2];
+
+	reload.ran = false;
+	reload.fd.fd = reload.wfd = -1;
+
+	if (pipe(p))
+		return false;
+
+	reload.fd.fd = p[0];
+	reload.fd.cb = reload_cb;
+	reload.wfd = p[1];
+
+	return write(p[1], "r", 1) == 1 && !uloop_fd_add(&reload.fd, ULOOP_READ);
+}
+
+static void
+reload_stop(void)
+{
+	uloop_fd_delete(&reload.fd);
+	close(reload.fd.fd);
+	close(reload.wfd);
+}
+
+static bool
+fd_error_wait(int fd)
+{
+	struct pollfd pfd = { .fd = fd };
+
+	return poll(&pfd, 1, 5000) == 1 && (pfd.revents & (POLLHUP | POLLERR));
+}
+
+/* A call of uloop_run_timeout() with a timeout runs at most one fd event. */
+static void
+events_run(void)
+{
+	int i;
+
+	for (i = 0; i < 10; i++)
+		uloop_run_timeout(10);
+}
+
+/* The reload frees the output in the epoll batch that holds the error event
+ * of fd. */
+static void
+reload_race_check(struct uloop_fd *fd)
+{
+	CHECK(fd->registered);
+	CHECK(fd_error_wait(fd->fd));
+	reload.watch = fd;
+	events_run();
+	CHECK(reload.ran);
+}
+
+static struct output *
+tcp_output_get(const char *host, int port)
+{
+	output_mark_unused();
+
+	return output_get(OUTPUT_TCP, NULL, host, port, NULL, NULL, false);
+}
+
+static void
+test_resolve_event(void)
+{
+	struct output *o;
+	int fd, port;
+
+	fd = sink_open(SOCK_STREAM, &port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	o = tcp_output_get("localhost", port);
+	output_sweep();
+	CHECK(o->resolve_fd.registered);
+	CHECK(fd_error_wait(o->resolve_fd.fd));
+	events_run();
+	CHECK(!o->resolve_fd.registered && o->resolve_fd.fd < 0);
+	CHECK(!o->resolver.pending);
+	output_free_all();
+
+	CHECK(reload_start());
+	o = tcp_output_get("localhost", port);
+	output_sweep();
+	reload_race_check(&o->resolve_fd);
+	output_free_all();
+	reload_stop();
+	close(fd);
+}
+
+static void
+test_connect_event(void)
+{
+	struct output *o;
+	char want[128];
+	int fd, port;
+
+	fd = sink_open(SOCK_STREAM, &port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	o = tcp_output_get("127.0.0.1", port);
+	output_sweep();
+	CHECK(o->connect_fd.registered);
+	CHECK(fd_error_wait(o->connect_fd.fd));
+	events_run();
+	CHECK(o->state == OUTPUT_UNREACHABLE);
+	snprintf(want, sizeof(want), "connect: %s", strerror(ECONNREFUSED));
+	CHECK_STR(o->error, want);
+	output_free_all();
+
+	CHECK(reload_start());
+	o = tcp_output_get("127.0.0.1", port);
+	output_sweep();
+	reload_race_check(&o->connect_fd);
+	output_free_all();
+	reload_stop();
 	close(fd);
 }
 
@@ -692,6 +844,8 @@ main(void)
 	test_udp_send_error();
 	test_udp_send_error_event();
 	test_udp_sndbuf();
+	test_resolve_event();
+	test_connect_event();
 
 	uloop_done();
 

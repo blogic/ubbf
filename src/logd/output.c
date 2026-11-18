@@ -312,6 +312,8 @@ send_ready_cb(struct uloop_fd *fd, unsigned int events)
 	queue_flush(container_of(fd, struct output, send_fd));
 }
 
+/* The fds of an output take ULOOP_ERROR_CB: without it, uloop drops the
+ * registration on an error event and keeps the event for the batch. */
 static void
 resolve_stop(struct output *o)
 {
@@ -517,8 +519,11 @@ connect_cb(struct uloop_fd *fd, unsigned int events)
 
 	uloop_fd_delete(fd);
 
-	if (getsockopt(fd->fd, SOL_SOCKET, SO_ERROR, &err, &len) || err) {
-		output_fail(o, "connect: %s", strerror(err ? err : errno));
+	if (getsockopt(fd->fd, SOL_SOCKET, SO_ERROR, &err, &len))
+		err = errno;
+
+	if (err || fd->error) {
+		output_fail(o, "connect: %s", err ? strerror(err) : "connection closed");
 		return;
 	}
 
@@ -591,7 +596,7 @@ socket_open(struct output *o)
 
 	o->connect_fd.fd = fd;
 	o->connect_fd.cb = connect_cb;
-	uloop_fd_add(&o->connect_fd, ULOOP_WRITE | ULOOP_EDGE_TRIGGER);
+	uloop_fd_add(&o->connect_fd, ULOOP_WRITE | ULOOP_EDGE_TRIGGER | ULOOP_ERROR_CB);
 }
 
 static void
@@ -688,7 +693,7 @@ resolve_start(struct output *o)
 	close(fds[1]);
 	o->resolve_fd.fd = fds[0];
 	o->resolve_fd.cb = resolve_read_cb;
-	uloop_fd_add(&o->resolve_fd, ULOOP_READ);
+	uloop_fd_add(&o->resolve_fd, ULOOP_READ | ULOOP_ERROR_CB);
 	o->resolver.pid = pid;
 	o->resolver.cb = resolver_exit_cb;
 	uloop_process_add(&o->resolver);

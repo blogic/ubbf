@@ -219,6 +219,12 @@ filters and the queue of a UDP output on the host. The queue test sends to a
 UDP socket on 127.0.0.1. The send buffer of such a socket never fills, so the
 test replaces `send()` with a stand-in that fails with a chosen error.
 
+The test also frees a TCP output by a reload in the epoll batch that holds an
+error event of the output: the end of its resolver child, or a refused
+connect to a closed port on 127.0.0.1. It checks that the output's uloop
+registration stands at the reload. A use after free shows only in a build
+with `-fsanitize=address`.
+
 ```
 cmake -B build -DCMAKE_C_FLAGS=-D_GNU_SOURCE . && make -C build ubbf-logd-test && (cd build && ctest)
 ```
