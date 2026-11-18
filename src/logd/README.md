@@ -168,7 +168,8 @@ octet counting of RFC 5425, `MSG-LEN SP SYSLOG-MSG`.
   packets for an address whose neighbour entry is not resolved yet, and which
   drops its oldest packet when it is full. So the queue of lines at the
   connect waits in the daemon until the neighbour answers, and its first
-  lines are not lost there.
+  lines are not lost there, unless other traffic to the same next hop fills
+  that queue at the same moment.
 - TCP keepalive finds a peer that went away silently after about 90 s.
 - `sent` counts a line once it left the stream buffers; lines still in the
   buffers when a connection closes count as `dropped`. For UDP, `sent` counts
