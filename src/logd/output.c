@@ -32,6 +32,7 @@
 #define KEEPALIVE_IDLE_S	60
 #define KEEPALIVE_INTVL_S	10
 #define KEEPALIVE_COUNT		3
+#define UDP_SNDBUF		32768
 #define LOG_DIR			"/var/log/"
 
 struct queued_line {
@@ -547,6 +548,16 @@ keepalive_set(int fd)
 	setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
 }
 
+/* The kernel doubles the size; 64 KiB stays below the queue of an unresolved
+ * neighbour (SK_WMEM_DEFAULT), so send() waits before that queue drops. */
+static void
+sndbuf_set(int fd)
+{
+	int size = UDP_SNDBUF;
+
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+}
+
 static void
 socket_open(struct output *o)
 {
@@ -562,6 +573,8 @@ socket_open(struct output *o)
 
 	if (type == SOCK_STREAM)
 		keepalive_set(fd);
+	else
+		sndbuf_set(fd);
 
 	if (connect(fd, (struct sockaddr *)&o->addr, o->addr_len) && errno != EINPROGRESS) {
 		close(fd);

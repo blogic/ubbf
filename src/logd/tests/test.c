@@ -248,6 +248,7 @@ test_control_chars(void)
 
 #define QUEUE_LINES	1000
 #define QUEUE_BYTES	(256 * 1024)
+#define UDP_SNDBUF	(2 * 32768)
 
 static int send_budget = -1;
 static int send_errno;
@@ -648,6 +649,29 @@ test_udp_send_error_event(void)
 	close(fd);
 }
 
+static void
+test_udp_sndbuf(void)
+{
+	socklen_t len = sizeof(int);
+	struct output *o;
+	int fd, port, size = 0;
+
+	fd = udp_sink_open(&port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	o = udp_output_get(port);
+	output_sweep();
+	CHECK(o->state == OUTPUT_CONNECTED);
+	CHECK(!getsockopt(o->fd, SOL_SOCKET, SO_SNDBUF, &size, &len));
+	CHECK(size == UDP_SNDBUF);
+
+	output_free_all();
+	close(fd);
+}
+
 int
 main(void)
 {
@@ -667,6 +691,7 @@ main(void)
 	test_udp_send_full_cap();
 	test_udp_send_error();
 	test_udp_send_error_event();
+	test_udp_sndbuf();
 
 	uloop_done();
 

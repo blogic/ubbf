@@ -163,6 +163,12 @@ octet counting of RFC 5425, `MSG-LEN SP SYSLOG-MSG`.
   stays, and the limit of the queue applies as before. Any other error of
   `send()`, `ENOBUFS` (a failed allocation in the kernel) included, drops the
   line.
+- The send buffer of a UDP output is 64 KiB (`SO_SNDBUF` 32768, which the
+  kernel doubles). That is below the queue in which the kernel keeps the
+  packets for an address whose neighbour entry is not resolved yet, and which
+  drops its oldest packet when it is full. So the queue of lines at the
+  connect waits in the daemon until the neighbour answers, and its first
+  lines are not lost there.
 - TCP keepalive finds a peer that went away silently after about 90 s.
 - `sent` counts a line once it left the stream buffers; lines still in the
   buffers when a connection closes count as `dropped`. For UDP, `sent` counts
