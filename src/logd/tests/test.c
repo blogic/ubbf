@@ -2,7 +2,9 @@
 /* Copyright (C) 2026 John Crispin <john@phrozen.org> */
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,14 +249,44 @@ test_control_chars(void)
 #define QUEUE_LINES	1000
 #define QUEUE_BYTES	(256 * 1024)
 
+static int send_budget = -1;
+static int send_errno;
+static int send_calls;
+
+static void
+send_fail_set(int budget, int err)
+{
+	send_budget = budget;
+	send_errno = err;
+}
+
+/* The send buffer of a socket on 127.0.0.1 never fills, so output.c sends
+ * through this stand-in: after send_budget sends (-1: no limit) each call
+ * fails with send_errno. */
+ssize_t
+send(int fd, const void *buf, size_t len, int flags)
+{
+	send_calls++;
+
+	if (!send_budget) {
+		errno = send_errno;
+		return -1;
+	}
+
+	if (send_budget > 0)
+		send_budget--;
+
+	return sendto(fd, buf, len, flags, NULL, 0);
+}
+
 static int
-udp_sink_open(int *port)
+udp_sink_bind(int port)
 {
 	struct sockaddr_in sin = {
 		.sin_family = AF_INET,
 		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+		.sin_port = htons(port),
 	};
-	socklen_t len = sizeof(sin);
 	int fd;
 
 	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -262,8 +294,27 @@ udp_sink_open(int *port)
 	if (fd < 0)
 		return -1;
 
-	if (bind(fd, (struct sockaddr *)&sin, sizeof(sin)) ||
-	    getsockname(fd, (struct sockaddr *)&sin, &len)) {
+	if (bind(fd, (struct sockaddr *)&sin, sizeof(sin))) {
+		close(fd);
+		return -1;
+	}
+
+	return fd;
+}
+
+static int
+udp_sink_open(int *port)
+{
+	struct sockaddr_in sin;
+	socklen_t len = sizeof(sin);
+	int fd;
+
+	fd = udp_sink_bind(0);
+
+	if (fd < 0)
+		return -1;
+
+	if (getsockname(fd, (struct sockaddr *)&sin, &len)) {
 		close(fd);
 		return -1;
 	}
@@ -392,6 +443,211 @@ test_udp_queue_cap(void)
 	close(fd);
 }
 
+static void
+test_udp_send_full(void)
+{
+	struct output *o;
+	int fd, port, calls;
+
+	fd = udp_sink_open(&port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	o = udp_output_get(port);
+	lines_write(o, 0, 100);
+	send_fail_set(10, EAGAIN);
+	output_sweep();
+	CHECK(o->state == OUTPUT_CONNECTED);
+	CHECK(o->sent == 10 && o->dropped == 0);
+	CHECK(status_queued(o) == 90);
+	CHECK(!o->error[0]);
+	CHECK(o->send_fd.registered);
+	CHECK(udp_sink_read(fd, 0) == 10);
+
+	calls = send_calls;
+	lines_write(o, 100, 1);
+	CHECK(send_calls == calls);
+	CHECK(status_queued(o) == 91);
+	CHECK(o->sent == 10 && o->dropped == 0);
+	CHECK(udp_sink_read(fd, 10) == 0);
+
+	send_fail_set(5, EAGAIN);
+	uloop_run_timeout(100);
+	CHECK(o->sent == 15 && o->dropped == 0);
+	CHECK(status_queued(o) == 86);
+	CHECK(o->send_fd.registered);
+	CHECK(udp_sink_read(fd, 10) == 5);
+
+	/* The socket gives no second write event; the kernel gives one when its
+	 * send buffer drains, and a new registration stands in for it. */
+	send_fail_set(-1, 0);
+	uloop_fd_add(&o->send_fd, o->send_fd.flags);
+	uloop_run_timeout(100);
+	CHECK(o->sent == 101 && o->dropped == 0);
+	CHECK(status_queued(o) == 0);
+	CHECK(!o->send_fd.registered);
+	CHECK(!o->error[0]);
+	CHECK(udp_sink_read(fd, 15) == 86);
+
+	send_fail_set(0, EAGAIN);
+	lines_write(o, 101, 1);
+	CHECK(o->sent == 101 && o->dropped == 0);
+	CHECK(status_queued(o) == 1);
+	CHECK(o->send_fd.registered);
+	CHECK(!o->error[0]);
+
+	send_fail_set(-1, 0);
+	uloop_run_timeout(100);
+	CHECK(o->sent == 102 && o->dropped == 0);
+	CHECK(status_queued(o) == 0);
+	CHECK(!o->send_fd.registered);
+	CHECK(udp_sink_read(fd, 101) == 1);
+
+	output_free_all();
+	close(fd);
+}
+
+static void
+test_udp_send_full_cap(void)
+{
+	struct output *o;
+	int fd, port, calls;
+
+	fd = udp_sink_open(&port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	o = udp_output_get(port);
+	output_sweep();
+	CHECK(o->state == OUTPUT_CONNECTED);
+
+	send_fail_set(0, EAGAIN);
+	calls = send_calls;
+	lines_write(o, 0, QUEUE_LINES + 5);
+	CHECK(send_calls == calls + 1);
+	CHECK(o->queue_lines == QUEUE_LINES);
+	CHECK(o->sent == 0 && o->dropped == 5);
+
+	send_fail_set(-1, 0);
+	uloop_run_timeout(100);
+	CHECK(o->sent == QUEUE_LINES && o->dropped == 5);
+	CHECK(o->queue_lines == 0);
+	CHECK(!o->send_fd.registered);
+	/* The receive buffer can hold fewer datagrams than the queue. */
+	CHECK(udp_sink_read(fd, 5) > 0);
+
+	output_free_all();
+	close(fd);
+}
+
+static void
+udp_send_error_check(int fd, int port, int err)
+{
+	struct output *o;
+	char want[128];
+
+	o = udp_output_get(port);
+	lines_write(o, 0, 5);
+	send_fail_set(2, err);
+	output_sweep();
+	CHECK(o->sent == 2 && o->dropped == 3);
+	CHECK(status_queued(o) == 0);
+	CHECK(!o->send_fd.registered);
+	snprintf(want, sizeof(want), "send: %s", strerror(err));
+	CHECK_STR(o->error, want);
+	CHECK(udp_sink_read(fd, 0) == 2);
+
+	lines_write(o, 5, 1);
+	CHECK(o->sent == 2 && o->dropped == 4);
+	CHECK(status_queued(o) == 0);
+	CHECK(!o->send_fd.registered);
+
+	send_fail_set(-1, 0);
+	lines_write(o, 6, 1);
+	CHECK(o->sent == 3 && o->dropped == 4);
+	CHECK(udp_sink_read(fd, 6) == 1);
+
+	output_free_all();
+}
+
+static void
+test_udp_send_error(void)
+{
+	int fd, port;
+
+	fd = udp_sink_open(&port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	udp_send_error_check(fd, port, ENOBUFS);
+	udp_send_error_check(fd, port, EPERM);
+	close(fd);
+}
+
+/* The global ICMP rate limit can drop the port unreachable of one probe. */
+static bool
+udp_error_wait(struct output *o)
+{
+	struct pollfd pfd = { .fd = o->fd };
+	int i;
+
+	for (i = 0; i < 10; i++) {
+		lines_write(o, 1000 + i, 1);
+
+		if (poll(&pfd, 1, 100) == 1 && (pfd.revents & POLLERR))
+			return true;
+	}
+
+	return false;
+}
+
+static void
+test_udp_send_error_event(void)
+{
+	uint64_t sent, dropped;
+	struct output *o;
+	char want[128];
+	int fd, port;
+
+	fd = udp_sink_open(&port);
+	CHECK(fd >= 0);
+
+	if (fd < 0)
+		return;
+
+	o = udp_output_get(port);
+	output_sweep();
+	close(fd);
+	CHECK(udp_error_wait(o));
+	sent = o->sent;
+	dropped = o->dropped;
+
+	fd = udp_sink_bind(port);
+	CHECK(fd >= 0);
+	send_fail_set(0, EAGAIN);
+	lines_write(o, 0, 3);
+	CHECK(status_queued(o) == 3);
+	CHECK(o->send_fd.registered);
+
+	send_fail_set(-1, 0);
+	uloop_run_timeout(100);
+	CHECK(o->sent == sent + 2 && o->dropped == dropped + 1);
+	snprintf(want, sizeof(want), "send: %s", strerror(ECONNREFUSED));
+	CHECK_STR(o->error, want);
+	CHECK(status_queued(o) == 0);
+	CHECK(!o->send_fd.registered);
+	CHECK(udp_sink_read(fd, 1) == 2);
+
+	output_free_all();
+	close(fd);
+}
+
 int
 main(void)
 {
@@ -407,6 +663,10 @@ main(void)
 	test_control_chars();
 	test_udp_queue();
 	test_udp_queue_cap();
+	test_udp_send_full();
+	test_udp_send_full_cap();
+	test_udp_send_error();
+	test_udp_send_error_event();
 
 	uloop_done();
 

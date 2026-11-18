@@ -238,16 +238,30 @@ stream_send(struct output *o, const char *line, size_t len)
 	inflight_add(o, len + newline);
 }
 
-static void
+/* A full send buffer keeps the line for the write event of the socket.
+ * ENOBUFS is a failed allocation, which gives no write event. A pending ICMP
+ * error (EPOLLERR) keeps the registration, as the next send() reports it. */
+static bool
 udp_send(struct output *o, const char *line, size_t len)
 {
-	if (send(o->fd, line, len, 0) < 0) {
-		output_error_set(o, "send: %s", strerror(errno));
-		o->dropped++;
-		return;
+	if (send(o->fd, line, len, 0) >= 0) {
+		o->sent++;
+		return true;
 	}
 
-	o->sent++;
+	if (errno == EAGAIN || errno == EWOULDBLOCK) {
+		if (!o->send_fd.registered) {
+			o->send_fd.fd = o->fd;
+			uloop_fd_add(&o->send_fd, ULOOP_WRITE | ULOOP_EDGE_TRIGGER | ULOOP_ERROR_CB);
+		}
+
+		return false;
+	}
+
+	output_error_set(o, "send: %s", strerror(errno));
+	o->dropped++;
+
+	return true;
 }
 
 static bool
@@ -259,13 +273,15 @@ remote_ready(struct output *o)
 	return o->type == OUTPUT_UDP ? o->fd >= 0 : o->out != NULL;
 }
 
-static void
+static bool
 remote_send(struct output *o, const char *line, size_t len)
 {
 	if (o->type == OUTPUT_UDP)
-		udp_send(o, line, len);
-	else
-		stream_send(o, line, len);
+		return udp_send(o, line, len);
+
+	stream_send(o, line, len);
+
+	return true;
 }
 
 static void
@@ -275,12 +291,24 @@ queue_flush(struct output *o)
 
 	while (!list_empty(&o->queue)) {
 		q = list_first_entry(&o->queue, struct queued_line, list);
+
+		if (!remote_send(o, q->data, q->len))
+			return;
+
 		list_del(&q->list);
 		o->queue_lines--;
 		o->queue_bytes -= q->len;
-		remote_send(o, q->data, q->len);
 		free(q);
 	}
+
+	if (o->send_fd.registered)
+		uloop_fd_delete(&o->send_fd);
+}
+
+static void
+send_ready_cb(struct uloop_fd *fd, unsigned int events)
+{
+	queue_flush(container_of(fd, struct output, send_fd));
 }
 
 static void
@@ -307,6 +335,9 @@ stream_teardown(struct output *o)
 
 	if (o->connect_fd.registered)
 		uloop_fd_delete(&o->connect_fd);
+
+	if (o->send_fd.registered)
+		uloop_fd_delete(&o->send_fd);
 
 	uloop_timeout_cancel(&o->connect_timeout);
 	inflight_drop(o);
@@ -840,6 +871,7 @@ output_get(enum output_type type, const char *path, const char *host, int port,
 	o->retry_delay = RETRY_MIN_MS;
 	o->retry.cb = output_retry_cb;
 	o->connect_timeout.cb = connect_timeout_cb;
+	o->send_fd.cb = send_ready_cb;
 	INIT_LIST_HEAD(&o->queue);
 	INIT_LIST_HEAD(&o->inflight);
 	list_add_tail(&o->list, &outputs);
@@ -921,9 +953,7 @@ output_write(struct output *o, const char *line, size_t len)
 	case OUTPUT_UDP:
 	case OUTPUT_TCP:
 	case OUTPUT_TLS:
-		if (remote_ready(o))
-			remote_send(o, line, len);
-		else
+		if (!remote_ready(o) || !list_empty(&o->queue) || !remote_send(o, line, len))
 			queue_push(o, line, len);
 		return;
 	}

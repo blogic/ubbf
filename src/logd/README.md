@@ -157,12 +157,20 @@ octet counting of RFC 5425, `MSG-LEN SP SYSLOG-MSG`.
   queue; then the oldest line is dropped. At the connect the queued lines go
   out in their order, before the next line.
 - A UDP output is connected once `connect()` finds a route to the address.
+- Where the send buffer of a connected UDP output is full (`send()` gives
+  `EAGAIN`), the line stays in the queue, and the queue goes out at the next
+  write event of the socket. New lines join the queue behind it, so the order
+  stays, and the limit of the queue applies as before. Any other error of
+  `send()`, `ENOBUFS` (a failed allocation in the kernel) included, drops the
+  line.
 - TCP keepalive finds a peer that went away silently after about 90 s.
 - `sent` counts a line once it left the stream buffers; lines still in the
   buffers when a connection closes count as `dropped`. For UDP, `sent` counts
   a datagram that `send()` took; nothing tells whether the server got it.
 - `dropped` also counts a line that the full queue dropped, and for UDP a
-  line that `send()` refused. `queued` is the number of lines in the queue.
+  line that `send()` refused with an error other than `EAGAIN`; `error` then
+  names that error. `queued` is the number of lines in the queue: for UDP
+  also the lines that wait for room in the send buffer.
 - A TLS output whose context fails (no TLS backend, certificate not
   loadable) is in state `error` and tries again with the same backoff, and
   at once on each reload. A TLS listener tries again every 5 s.
@@ -201,7 +209,8 @@ network has a route to the server, keeps these lines in its queue.
 
 `tests/test.c` checks the message parser, the framing, the templates, the
 filters and the queue of a UDP output on the host. The queue test sends to a
-UDP socket on 127.0.0.1.
+UDP socket on 127.0.0.1. The send buffer of such a socket never fills, so the
+test replaces `send()` with a stand-in that fails with a chosen error.
 
 ```
 cmake -B build -DCMAKE_C_FLAGS=-D_GNU_SOURCE . && make -C build ubbf-logd-test && (cd build && ctest)

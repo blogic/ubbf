@@ -59,6 +59,7 @@ struct output {
 
 	struct ustream_ssl_ctx *ssl_ctx;
 	struct uloop_fd connect_fd;
+	struct uloop_fd send_fd;
 	struct uloop_timeout connect_timeout;
 	struct uloop_timeout retry;
 	int retry_delay;
