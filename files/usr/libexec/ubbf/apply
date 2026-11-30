@@ -170,12 +170,22 @@ try {
 }
 
 let system_before = readfile(`${RUN_UCI}/system`);
+let firewall_before = readfile(`${RUN_UCI}/firewall`);
 run_uci_replace(TMP_SHADOW);
 
 // procd reloads system only after reload_config, so the effects and the
 // services below would run with the old hostname and time zone.
 if (readfile(`${RUN_UCI}/system`) != system_before)
 	system('/etc/init.d/system reload');
+
+// fw4 reload keeps the elements of a named set and only adds the configured
+// ones, so a removed entry stays in the set. reload-sets refills each set
+// that has entries from the state that the reload writes, so it must follow
+// the reload; the procd trigger of reload_config runs later.
+if (readfile(`${RUN_UCI}/firewall`) != firewall_before) {
+	system('/etc/init.d/firewall reload');
+	system('fw4 -q reload-sets');
+}
 
 // After the UCI copy, so that a daemon an effect reloads reads its new UCI.
 effects_run(result.effects);
