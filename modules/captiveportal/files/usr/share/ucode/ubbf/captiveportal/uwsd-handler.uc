@@ -208,6 +208,32 @@ function click_reply(request, form) {
 }
 
 /**
+ * Sends the page that asks the client for a user name and a password.
+ *
+ * @param {object} request - uwsd request
+ * @param {object} form - Query or form values
+ * @returns {*} Result of the reply
+ */
+function login_reply(request, form) {
+	let body = '';
+
+	if (form.action == 'radius')
+		body += '<p class="error">The user name or the password is not correct.</p>\n';
+
+	body += `<p>Log in to access the Internet.</p>
+<form action="${PORTAL_PATH}" method="post">
+<p><label>User name <input type="text" name="username" autocomplete="username"></label></p>
+<p><label>Password <input type="password" name="password" autocomplete="current-password"></label></p>
+<input type="hidden" name="action" value="radius">
+`;
+	if (form.redir)
+		body += `<input type="hidden" name="redir" value="${html_escape(form.redir)}">\n`;
+	body += '<p><input type="submit" value="Log in"></p>\n</form>';
+
+	return page_reply(request, '200 OK', 'Log in', body);
+}
+
+/**
  * Sends a client that asked for another page to the portal page.
  *
  * @param {object} request - uwsd request
@@ -255,17 +281,21 @@ function client_context(request) {
 }
 
 /**
- * Authenticates a client that accepted the terms and opens the firewall
- * for it.
+ * Authenticates a client and opens the firewall for it. uspot accepts a
+ * click-to-continue client as it is, and asks the RADIUS server about a
+ * user name and a password.
  *
  * @param {object} client - Client context
+ * @param {object} credentials - `{ username, password }`, empty for
+ *   click-to-continue
  * @returns {boolean} True when the client has access
  */
-function client_accept(client) {
+function client_accept(client, credentials) {
 	let auth = spot_call('uspot', 'client_auth', {
 		uspot: USPOT,
 		address: client.mac,
-		client_ip: client.ip
+		client_ip: client.ip,
+		...credentials
 	});
 
 	if (!+auth?.['access-accept'])
@@ -277,6 +307,43 @@ function client_accept(client) {
 	spot_call('uspot', 'client_enable', { uspot: USPOT, address: client.mac });
 
 	return !ubus.error();
+}
+
+/**
+ * Serves the click-to-continue page to a client without a session.
+ *
+ * @param {object} request - uwsd request
+ * @param {object} client - Client context
+ * @param {object} form - Query or form values
+ * @returns {*} Result of the reply
+ */
+function click_serve(request, client, form) {
+	if (form.action != 'click' || form.accept_terms != 'clicked')
+		return click_reply(request, form);
+	if (!client_accept(client, {}))
+		return unavailable_reply(request);
+
+	return connected_reply(request, form);
+}
+
+/**
+ * Serves the login page to a client without a session. A login that the
+ * server refuses, or does not answer, shows the form again.
+ *
+ * @param {object} request - uwsd request
+ * @param {object} client - Client context
+ * @param {object} form - Query or form values
+ * @returns {*} Result of the reply
+ */
+function login_serve(request, client, form) {
+	if (form.action != 'radius')
+		return login_reply(request, form);
+	if (!form.username || !form.password)
+		return login_reply(request, form);
+	if (!client_accept(client, { username: form.username, password: form.password }))
+		return login_reply(request, form);
+
+	return connected_reply(request, form);
 }
 
 /**
@@ -293,14 +360,15 @@ function portal_serve(request, form) {
 		return unavailable_reply(request);
 	if (client.connected)
 		return connected_reply(request, form);
-	if (cursor().get('uspot', USPOT, 'auth_mode') != 'click-to-continue')
-		return unavailable_reply(request);
-	if (form.action != 'click' || form.accept_terms != 'clicked')
-		return click_reply(request, form);
-	if (!client_accept(client))
-		return unavailable_reply(request);
 
-	return connected_reply(request, form);
+	switch (cursor().get('uspot', USPOT, 'auth_mode')) {
+	case 'click-to-continue':
+		return click_serve(request, client, form);
+	case 'radius':
+		return login_serve(request, client, form);
+	}
+
+	return unavailable_reply(request);
 }
 
 /**

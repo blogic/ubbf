@@ -6,8 +6,60 @@ const USPOT = 'captive';
 const CLIENT_SET = 'uspot';
 
 const AUTH_MODES = {
-	ClickToContinue: 'click-to-continue'
+	ClickToContinue: 'click-to-continue',
+	RADIUS: 'radius'
 };
+
+/**
+ * Returns the identity of the device as a NAS: the serial number with its
+ * OUI, which make up the MAC address of the WAN port.
+ *
+ * @returns {object} `{ id, mac }`, `mac` as AA-BB-CC-DD-EE-FF
+ */
+function nas_identity() {
+	let info = deviceinfo_get();
+	let hex = `${info?.ManufacturerOUI ?? ''}${info?.SerialNumber ?? ''}`;
+	let m = match(hex, /^([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})$/);
+
+	return { id: hex, mac: m ? join('-', slice(m, 1)) : '00-00-00-00-00-00' };
+}
+
+/**
+ * Tells if the RADIUS settings let uspot start: without a server and its
+ * secret uspot refuses its whole configuration.
+ *
+ * @param {object} portal - Device.CaptivePortal config
+ * @returns {boolean} True for another mode, or for RADIUS with a server
+ */
+function radius_usable(portal) {
+	if (portal.X_UBBF_AuthMode != 'RADIUS')
+		return true;
+
+	return !!portal.X_UBBF_RADIUS?.ServerAddress && !!portal.X_UBBF_RADIUS?.Secret;
+}
+
+/**
+ * Writes the RADIUS options of the uspot section.
+ *
+ * @param {string} section - UCI path of the uspot section
+ * @param {object} radius - Device.CaptivePortal.X_UBBF_RADIUS config
+ */
+function radius_render(section, radius) {
+	let nas = nas_identity();
+
+	uci_set_string(output, `${section}.auth_server`, radius.ServerAddress);
+	uci_set_number(output, `${section}.auth_port`, ubbf_to_int(radius.ServerPort) ?? 1812);
+	uci_set_secret(output, `${section}.auth_secret`, radius.Secret);
+	uci_set_string(output, `${section}.nasid`, radius.NASIdentifier ? radius.NASIdentifier : nas.id);
+	uci_set_string(output, `${section}.nasmac`, nas.mac);
+
+	if (!radius.AccountingServerAddress || !radius.AccountingSecret)
+		return;
+
+	uci_set_string(output, `${section}.acct_server`, radius.AccountingServerAddress);
+	uci_set_number(output, `${section}.acct_port`, ubbf_to_int(radius.AccountingServerPort) ?? 1813);
+	uci_set_secret(output, `${section}.acct_secret`, radius.AccountingSecret);
+}
 
 /**
  * Returns the netifd name of the captive network.
@@ -60,7 +112,7 @@ function firewall_render(zone) {
 function render_config() {
 	let portal = ubbf_get(config, 'Device.CaptivePortal');
 	let network = captive_network(portal);
-	let enabled = !!network;
+	let enabled = !!network && radius_usable(portal);
 
 	services.set_enabled('uspotfilter', enabled);
 	services.set_enabled('uspot', enabled);
@@ -77,6 +129,9 @@ function render_config() {
 	uci_set_string(output, `${section}.setname`, CLIENT_SET);
 	uci_set_number(output, `${section}.idle_timeout`, ubbf_to_int(portal.X_UBBF_IdleTimeout) ?? 600);
 	uci_set_number(output, `${section}.session_timeout`, ubbf_to_int(portal.X_UBBF_SessionTimeout) ?? 0);
+
+	if (portal.X_UBBF_AuthMode == 'RADIUS')
+		radius_render(section, portal.X_UBBF_RADIUS);
 
 	firewall_render(network);
 }

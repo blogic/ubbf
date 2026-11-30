@@ -76,6 +76,8 @@ function spot_set(state) {
 					return state.clients ?? {};
 				return state.clients?.[data.address] ?? {};
 			case 'client_auth':
+				if (state.password && data.password != state.password)
+					return { 'access-accept': 0 };
 				return { 'access-accept': 1 };
 			case 'client_enable':
 				state.clients ??= {};
@@ -127,6 +129,15 @@ describe('captiveportal data model', () => {
 		assert.match('Enabled', portal.get({ config: ENABLED }).Status);
 	});
 
+	it('reports Error for RADIUS without a server or its secret', () => {
+		spot_set({});
+		let radius = { ...ENABLED, X_UBBF_AuthMode: 'RADIUS' };
+
+		assert.match('Error', portal.get({ config: radius }).Status);
+		assert.match('Error', portal.get({ config: { ...radius, X_UBBF_RADIUS: { ServerAddress: '172.16.100.1' } } }).Status);
+		assert.match('Enabled', portal.get({ config: { ...radius, X_UBBF_RADIUS: { ServerAddress: '172.16.100.1', Secret: 's' } } }).Status);
+	});
+
 	it('reports Error while uspot is down', () => {
 		spot_set({ down: true });
 		assert.match('Error', portal.get({ config: ENABLED }).Status);
@@ -149,12 +160,12 @@ describe('captiveportal data model', () => {
 	});
 
 	it('lists the clients and disconnects one', () => {
-		let state = { clients: { [MAC]: { sessionid: 's1', client_ip: '192.168.100.50', duration: 12, seconds_remaining: 48 } } };
+		let state = { clients: { [MAC]: { sessionid: 's1', username: 'testuser', client_ip: '192.168.100.50', duration: 12, seconds_remaining: 48 } } };
 		let calls = spot_set(state);
 		let rows = client.get({ instance: null });
 
 		assert.match([ '1' ], keys(rows));
-		assert.match({ MACAddress: MAC, IPAddress: '192.168.100.50', SessionID: 's1', Duration: '12', SecondsRemaining: '48' }, rows['1']);
+		assert.match({ MACAddress: MAC, IPAddress: '192.168.100.50', UserName: 'testuser', SessionID: 's1', Duration: '12', SecondsRemaining: '48' }, rows['1']);
 		assert.match(MAC, client.get({ instance: 1 }).MACAddress);
 		assert.match(null, client.get({ instance: 2 }));
 
@@ -183,6 +194,31 @@ describe('captiveportal render', () => {
 		assert.match(true, !!match(uci, /firewall\.uspot\.match='src_mac'/));
 		assert.match(true, !!match(uci, /firewall\.@redirect\[-1\]\.ipset='!uspot'/));
 		assert.match(true, !!match(uci, /firewall\.@rule\[-1\]\.name='CaptivePortal-Reject-Unauthenticated'/));
+	});
+
+	it('renders the RADIUS servers and masks their secrets', () => {
+		let radius = {
+			ServerAddress: '172.16.100.1', Secret: 'authsecret',
+			AccountingServerAddress: '172.16.100.1', AccountingSecret: 'acctsecret',
+			NASIdentifier: 'ubbf-testbed'
+		};
+		let out = generate(config({ ...ENABLED, X_UBBF_AuthMode: 'RADIUS', X_UBBF_RADIUS: radius }), []);
+
+		assert.match(true, !!match(out.uci, /uspot\.captive\.auth_mode='radius'/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.auth_server='172\.16\.100\.1'/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.auth_port=1812/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.auth_secret='authsecret'/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.acct_port=1813/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.nasid='ubbf-testbed'/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.nasmac='[0-9A-F-]{17}'/));
+		assert.match(false, !!match(out.uci_masked, /authsecret|acctsecret/));
+	});
+
+	it('renders no portal for RADIUS without a server', () => {
+		let uci = generate(config({ ...ENABLED, X_UBBF_AuthMode: 'RADIUS' }), []).uci;
+
+		assert.match(false, !!match(uci, /uspot\.captive/));
+		assert.match(false, !!match(uci, /CaptivePortal-Redirect/));
 	});
 });
 
@@ -245,6 +281,30 @@ describe('captiveportal pages', () => {
 		onRequest(request, 'POST', '/hotspot');
 		onBody(request, 'action=click&accept_terms=clicked');
 		assert.match('503 Service Unavailable', request.sent.headers.Status);
+	});
+
+	it('asks for a login in RADIUS mode and refuses a wrong password', () => {
+		mock.global.patch('uci', { data: { uspot: { captive: { '.type': 'uspot', auth_mode: 'radius' } } } });
+		let state = { mac: MAC, password: 'testpass' };
+		let calls = spot_set(state);
+		let request = request_new({});
+
+		onRequest(request, 'GET', '/hotspot');
+		assert.match(true, index(request.sent.body, 'name="username"') >= 0);
+		assert.match(false, index(request.sent.body, 'class="error"') >= 0);
+
+		request = request_new({ 'Content-Length': '44' });
+		onRequest(request, 'POST', '/hotspot');
+		onBody(request, 'action=radius&username=testuser&password=bad');
+		assert.match(true, index(request.sent.body, 'class="error"') >= 0);
+		assert.match(null, state.clients);
+
+		request = request_new({ 'Content-Length': '49' });
+		onRequest(request, 'POST', '/hotspot');
+		onBody(request, 'action=radius&username=testuser&password=testpass');
+		assert.match(true, index(request.sent.body, 'id="connected"') >= 0);
+		assert.match({ uspot: 'captive', address: MAC, client_ip: '192.168.100.50', username: 'testuser', password: 'testpass' },
+			calls[-2].data);
 	});
 
 	it('refuses a body that is too large', () => {

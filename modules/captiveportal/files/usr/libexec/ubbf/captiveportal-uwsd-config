@@ -35,5 +35,8 @@ listen :80 {
 	use-backend captiveportal;
 
 	idle-timeout 30000;
+	# A login waits for the RADIUS server, up to 5 s and one retry; uwsd
+	# allows a script backend 10 s by default.
+	transfer-timeout 30000;
 }
 `);

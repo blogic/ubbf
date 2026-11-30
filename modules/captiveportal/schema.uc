@@ -5,8 +5,8 @@
 // included file, so each definition is added to that object.
 //
 // TR-181 has no parameter for the captive network, the kind of
-// authentication or the clients, so these are X_UBBF extensions.
-// AllowedList is not implemented yet.
+// authentication, the RADIUS servers or the clients, so these are X_UBBF
+// extensions. AllowedList is not implemented yet.
 
 schemas.CaptivePortal = {
     path: 'Device.CaptivePortal.',
@@ -35,7 +35,38 @@ schemas.CaptivePortal = {
         'Status': { enum: [ 'Disabled', 'Enabled', 'Error_URLEmpty', 'Error' ] },
         'URL': { max_length: 2048 },
         'X_UBBF_Interface': { max_length: 256 },
-        'X_UBBF_AuthMode': { enum: [ 'ClickToContinue' ] }
+        'X_UBBF_AuthMode': { enum: [ 'ClickToContinue', 'RADIUS' ] }
+    }
+};
+
+schemas.CaptivePortal_RADIUS = {
+    path: 'Device.CaptivePortal.X_UBBF_RADIUS.',
+    schema: {
+        'ServerAddress': dm_type.STRING | dm_type.WRITABLE,
+        'ServerPort': dm_type.UINT | dm_type.WRITABLE,
+        'Secret': dm_type.STRING | dm_type.WRITABLE,
+        'AccountingServerAddress': dm_type.STRING | dm_type.WRITABLE,
+        'AccountingServerPort': dm_type.UINT | dm_type.WRITABLE,
+        'AccountingSecret': dm_type.STRING | dm_type.WRITABLE,
+        'NASIdentifier': dm_type.STRING | dm_type.WRITABLE
+    },
+    defaults: {
+        'ServerAddress': '',
+        'ServerPort': '1812',
+        'Secret': '',
+        'AccountingServerAddress': '',
+        'AccountingServerPort': '1813',
+        'AccountingSecret': '',
+        'NASIdentifier': ''
+    },
+    constraints: {
+        'ServerAddress': { max_length: 256 },
+        'ServerPort': { min: 1, max: 65535 },
+        'Secret': { secured: true, max_length: 64 },
+        'AccountingServerAddress': { max_length: 256 },
+        'AccountingServerPort': { min: 1, max: 65535 },
+        'AccountingSecret': { secured: true, max_length: 64 },
+        'NASIdentifier': { max_length: 64 }
     }
 };
 
@@ -44,6 +75,7 @@ schemas.CaptivePortal_Client = {
     schema: {
         'MACAddress': dm_type.STRING,
         'IPAddress': dm_type.STRING,
+        'UserName': dm_type.STRING,
         'SessionID': dm_type.STRING,
         'Duration': dm_type.UINT,
         'SecondsRemaining': dm_type.UINT,
@@ -52,6 +84,7 @@ schemas.CaptivePortal_Client = {
     defaults: {
         'MACAddress': '',
         'IPAddress': '',
+        'UserName': '',
         'SessionID': '',
         'Duration': '0',
         'SecondsRemaining': '0'

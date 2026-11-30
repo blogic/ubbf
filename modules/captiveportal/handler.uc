@@ -28,6 +28,7 @@ function client_to_object(client) {
 	return {
 		MACAddress: client.mac,
 		IPAddress: client.client_ip ?? '',
+		UserName: client.username ?? '',
 		SessionID: client.sessionid ?? '',
 		Duration: sprintf('%d', client.duration ?? 0),
 		SecondsRemaining: sprintf('%d', client.seconds_remaining ?? 0)
@@ -79,10 +80,16 @@ function clients_numbered() {
  * Tells if the configuration lets the portal run.
  *
  * @param {object} cfg - Device.CaptivePortal with its defaults
- * @returns {boolean} True when the portal is enabled and has an interface
+ * @returns {boolean} True when the portal is enabled, has an interface
+ *   and, for RADIUS, a server with its secret
  */
 function portal_configured(cfg) {
-	return ubbf.to_bool(cfg.Enable) && !!cfg.X_UBBF_Interface;
+	if (!ubbf.to_bool(cfg.Enable) || !cfg.X_UBBF_Interface)
+		return false;
+	if (cfg.X_UBBF_AuthMode != 'RADIUS')
+		return true;
+
+	return !!cfg.X_UBBF_RADIUS?.ServerAddress && !!cfg.X_UBBF_RADIUS?.Secret;
 }
 
 /**
@@ -207,6 +214,10 @@ model['Device.CaptivePortal'] = {
 	get: portal_get,
 	set: portal_set,
 	firewall: portal_firewall
+};
+
+model['Device.CaptivePortal.X_UBBF_RADIUS'] = {
+	schema: schema('CaptivePortal_RADIUS')
 };
 
 model['Device.CaptivePortal.X_UBBF_Client'] = {
