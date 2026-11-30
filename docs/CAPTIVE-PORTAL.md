@@ -21,6 +21,7 @@ uspot keeps the sessions (ubus object `uspot`). uspotfilter keeps the fw4 set `u
 |---|---|---|
 | `Enable` | W | Runs the portal |
 | `Status` | R | `Disabled`, `Enabled`, or `Error` when `X_UBBF_Interface` is empty or uspot does not answer |
+| `AllowedList` | W | IP addresses and prefixes that every client reaches without a session |
 | `URL` | W | Stored, not used yet |
 | `X_UBBF_Interface` | W | The `Device.IP.Interface` row of the captive network |
 | `X_UBBF_AuthMode` | W | `ClickToContinue`, or `RADIUS` for a user name and a password that a RADIUS server checks |
@@ -39,7 +40,7 @@ RADIUS mode:
 
 Differences from TR-181:
 
-- `AllowedList` is not implemented.
+- `AllowedList` takes IP addresses and prefixes only; a host name is refused. A client without a session reaches these destinations on every protocol and port except TCP port 80, which the redirect to the portal page takes first.
 - With `ClickToContinue` the portal page is local, so an empty `URL` is not `Error_URLEmpty`.
 - The portal holds back all traffic of a client that is not authenticated, not only HTTP on port 80.
 
@@ -49,6 +50,7 @@ The captive network keeps its zone and its forwardings. The render adds:
 
 - the set `uspot` (`match src_mac`);
 - a redirect of TCP port 80 from the zone to the device, for a source that is not in the set;
+- for `AllowedList`, per address family a set `uspot_allow4` or `uspot_allow6` (`match dest_net`) and a rule that accepts forwarded traffic from the zone to it, as the uspot documentation describes;
 - a rule that rejects forwarded traffic from the zone for a source that is not in the set. fw4 evaluates rules before zone forwardings, so the rule applies whatever the forwardings allow.
 
 The firewall hook claims a `Device.Firewall.Service` row for TCP port 80 on the captive interface (`cpe-captiveportal-http-<name>`).

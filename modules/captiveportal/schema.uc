@@ -6,14 +6,14 @@
 //
 // TR-181 has no parameter for the captive network, the kind of
 // authentication, the RADIUS servers or the clients, so these are X_UBBF
-// extensions. AllowedList is not implemented yet.
+// extensions.
 
 schemas.CaptivePortal = {
     path: 'Device.CaptivePortal.',
     schema: {
         'Enable': dm_type.BOOL | dm_type.WRITABLE,
         'Status': dm_type.STRING,
-        // 'AllowedList': dm_type.STRING | dm_type.WRITABLE,
+        'AllowedList': dm_type.STRING | dm_type.WRITABLE,
         'URL': dm_type.STRING | dm_type.WRITABLE,
         'X_UBBF_Interface': dm_type.STRING | dm_type.WRITABLE,
         'X_UBBF_AuthMode': dm_type.STRING | dm_type.WRITABLE,
@@ -24,6 +24,7 @@ schemas.CaptivePortal = {
     defaults: {
         'Enable': 'false',
         'Status': 'Disabled',
+        'AllowedList': '',
         'URL': '',
         'X_UBBF_Interface': '',
         'X_UBBF_AuthMode': 'ClickToContinue',
@@ -33,6 +34,7 @@ schemas.CaptivePortal = {
     },
     constraints: {
         'Status': { enum: [ 'Disabled', 'Enabled', 'Error_URLEmpty', 'Error' ] },
+        'AllowedList': { list: true },
         'URL': { max_length: 2048 },
         'X_UBBF_Interface': { max_length: 256 },
         'X_UBBF_AuthMode': { enum: [ 'ClickToContinue', 'RADIUS' ] }

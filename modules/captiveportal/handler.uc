@@ -18,6 +18,9 @@ const USPOT = 'captive';
 const CLIENT_TABLE = 'Device.CaptivePortal.X_UBBF_Client';
 const IP_INTERFACE_RE = regexp('^Device\\.IP\\.Interface\\.[0-9]+$');
 
+const captiveportal = {};
+include('./shared.uc', { captiveportal });
+
 /**
  * Converts a uspot client to a Device.CaptivePortal.X_UBBF_Client row.
  *
@@ -109,12 +112,33 @@ function portal_get(ctx) {
 }
 
 /**
+ * Checks a value of AllowedList. A host name is refused: the firewall set
+ * of the list holds addresses, and no resolver fills it.
+ *
+ * @param {string} value - Comma-separated list
+ * @returns {number} 0 to accept, a negative value to refuse
+ */
+function allowed_list_check(value) {
+	for (let item in ubbf.csv_to_list(value ?? '')) {
+		if (captiveportal.allowed_family(item))
+			continue;
+
+		ubbf.log_err('CaptivePortal: AllowedList item %s is no IP address or prefix', item);
+		return -1;
+	}
+
+	return 0;
+}
+
+/**
  * Set handler for Device.CaptivePortal.
  *
  * @param {object} ctx - Context with the parameter and its new value
  * @returns {number} 0 to accept, a negative value to refuse
  */
 function portal_set(ctx) {
+	if (ctx.param == 'AllowedList')
+		return allowed_list_check(ctx.value);
 	if (ctx.param != 'X_UBBF_Interface' || ctx.value == '')
 		return 0;
 

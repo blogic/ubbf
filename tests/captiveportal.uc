@@ -149,6 +149,14 @@ describe('captiveportal data model', () => {
 		assert.match(-1, portal.set({ param: 'X_UBBF_Interface', value: 'Device.WiFi.SSID.1' }));
 	});
 
+	it('accepts IP addresses and prefixes in AllowedList, no host name', () => {
+		assert.match(0, portal.set({ param: 'AllowedList', value: '' }));
+		assert.match(0, portal.set({ param: 'AllowedList', value: '172.16.100.1,10.0.0.0/8,2001:db8::/32' }));
+		assert.match(-1, portal.set({ param: 'AllowedList', value: 'portal.example.org' }));
+		assert.match(-1, portal.set({ param: 'AllowedList', value: '10.0.0.0/33' }));
+		assert.match(-1, portal.set({ param: 'AllowedList', value: '10.0.0.1,1.2.3' }));
+	});
+
 	it('claims port 80 on the captive interface while enabled', () => {
 		let root = config(ENABLED);
 
@@ -194,6 +202,18 @@ describe('captiveportal render', () => {
 		assert.match(true, !!match(uci, /firewall\.uspot\.match='src_mac'/));
 		assert.match(true, !!match(uci, /firewall\.@redirect\[-1\]\.ipset='!uspot'/));
 		assert.match(true, !!match(uci, /firewall\.@rule\[-1\]\.name='CaptivePortal-Reject-Unauthenticated'/));
+	});
+
+	it('renders AllowedList as one set and one rule per address family, before the reject rule', () => {
+		let uci = generate(config({ ...ENABLED, AllowedList: '172.16.100.1,10.0.0.0/8,2001:db8::/32' }), []).uci;
+
+		assert.match(true, !!match(uci, /firewall\.uspot_allow4\.match='dest_net'/));
+		assert.match(true, !!match(uci, /firewall\.uspot_allow4\.entry='172\.16\.100\.1'/));
+		assert.match(true, !!match(uci, /firewall\.uspot_allow4\.entry='10\.0\.0\.0\/8'/));
+		assert.match(true, !!match(uci, /firewall\.uspot_allow6\.entry='2001:db8::\/32'/));
+		assert.match(true, !!match(uci, /firewall\.@rule\[-1\]\.ipset='uspot_allow4'/));
+		assert.match(true, index(uci, 'CaptivePortal-AllowedList-IPv6') < index(uci, 'CaptivePortal-Reject-Unauthenticated'));
+		assert.match(false, !!match(generate(config(ENABLED), []).uci, /uspot_allow/));
 	});
 
 	it('renders the RADIUS servers and masks their secrets', () => {
