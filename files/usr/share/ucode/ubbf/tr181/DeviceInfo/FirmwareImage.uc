@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as digest from 'digest';
 import { transfer_complete } from 'ubbf';
 import { curl_download, curl_exit_to_status } from 'ubbf';
-import { log_err } from 'ubbf';
+import { log_err, cmd_build } from 'ubbf';
 import { task_run, TASK_MARGIN_S } from 'ubbf.utils.process';
 import { fw_printenv } from 'ubbf.utils.fw_env';
 import * as ubus from 'ubus';
@@ -191,6 +191,30 @@ function firmware_validate(path) {
 }
 
 /**
+ * Flashes the inactive bank with the configuration of the running system.
+ * The flash does not run sysupgrade, so boot-bank gets the archive that
+ * sysupgrade would keep and writes it into the new bank. Without an
+ * archive there is no flash: the new bank would start without the
+ * controller binding.
+ *
+ * @param {string} image - Path to the validated firmware image
+ * @returns {?string} A fault message, or null when the bank is flashed
+ */
+function bank_flash(image) {
+	let backup = ubus.call('bbf-device', 'backup', {})?.path;
+	if (!backup) {
+		log_err('bank_flash: no configuration archive');
+		return 'configuration backup failed';
+	}
+
+	let rc = system(cmd_build([ BOOT_BANK_BIN, 'flash', image, backup ]));
+
+	fs.unlink(backup);
+
+	return rc == 0 ? null : 'boot-bank flash failed';
+}
+
+/**
  * Schedules firmware activation (dual-bank: switch + reboot, single-bank: sysupgrade).
  *
  * @param {string} firmware_path - Path to firmware image (unused for dual-bank)
@@ -319,12 +343,10 @@ function download_handler(input, instance, complete, instances, command_key) {
 				return;
 			}
 
-			if (dual_bank_get()) {
-				let rc = system(sprintf("%s flash '%s'", BOOT_BANK_BIN, result.download_path));
-				if (rc != 0) {
-					transfer_complete(ctx, 'boot-bank flash failed');
-					return;
-				}
+			let flash_fault = dual_bank_get() ? bank_flash(result.download_path) : null;
+			if (flash_fault) {
+				transfer_complete(ctx, flash_fault);
+				return;
 			}
 
 			if (ctx.auto_activate) {

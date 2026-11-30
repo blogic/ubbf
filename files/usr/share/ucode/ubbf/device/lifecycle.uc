@@ -290,6 +290,22 @@ function sysupgrade_handler(req) {
 }
 
 /**
+ * Writes the archive of the files that survive an upgrade. A flash of the
+ * inactive bank does not run sysupgrade; the caller gives this archive to
+ * boot-bank, which writes it into the new bank.
+ *
+ * @param {object} req - ubus request, without arguments
+ * @returns {object} The path of the archive, or an error
+ */
+function backup_handler(req) {
+	let backup = backup_create(BACKUP_PATH, BACKUP_FILES);
+	if (!backup)
+		return { error: 'no backup created' };
+
+	return { path: backup };
+}
+
+/**
  * Makes the reply of the apply method from the end of its dry-run, and
  * schedules the real apply after a dry-run that succeeded.
  *
@@ -360,7 +376,7 @@ export function is_shutting_down() {
  * Returns the ubus method table for lifecycle operations.
  *
  * @returns {object} Method definitions for reboot, shutdown, factory_reset,
- *                   sysupgrade, apply, apply_state
+ *                   sysupgrade, backup, apply, apply_state
  */
 export function ubus_methods() {
 	return {
@@ -379,6 +395,10 @@ export function ubus_methods() {
 		sysupgrade: {
 			call: sysupgrade_handler,
 			args: { command_key: '', local: true, url: '' }
+		},
+		backup: {
+			call: backup_handler,
+			args: {}
 		},
 		apply: {
 			call: apply_handler,
