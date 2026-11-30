@@ -20,14 +20,15 @@ uspot keeps the sessions (ubus object `uspot`). uspotfilter keeps the fw4 set `u
 | Parameter | Access | Content |
 |---|---|---|
 | `Enable` | W | Runs the portal |
-| `Status` | R | `Disabled`, `Enabled`, or `Error` when `X_UBBF_Interface` is empty or uspot does not answer |
+| `Status` | R | `Disabled`, `Enabled`, `Error_URLEmpty` for UAM without a `URL`, or `Error` when `X_UBBF_Interface` or a RADIUS setting is missing or uspot does not answer |
 | `AllowedList` | W | IP addresses and prefixes that every client reaches without a session |
-| `URL` | W | Stored, not used yet |
+| `URL` | W | The remote login server of UAM. Not used in the other modes |
 | `X_UBBF_Interface` | W | The `Device.IP.Interface` row of the captive network |
-| `X_UBBF_AuthMode` | W | `ClickToContinue`, or `RADIUS` for a user name and a password that a RADIUS server checks |
+| `X_UBBF_AuthMode` | W | `ClickToContinue`, `RADIUS` for a local login form whose user name and password a RADIUS server checks, or `UAM` for a remote login server |
 | `X_UBBF_IdleTimeout` | W | Seconds without traffic after which uspot ends a session |
 | `X_UBBF_SessionTimeout` | W | Maximum seconds of a session, 0 for no limit |
 | `X_UBBF_RADIUS.` | W | `ServerAddress`, `ServerPort` (1812), `Secret`, `AccountingServerAddress`, `AccountingServerPort` (1813), `AccountingSecret`, `NASIdentifier`. The secrets read back empty over CWMP and USP |
+| `X_UBBF_UAM.` | W | `Port` (3990), the port of the logon requests on the captive network, and `Secret`, shared with the login server |
 | `X_UBBF_Client.{i}.` | R | One row per authenticated client: `MACAddress`, `IPAddress`, `UserName`, `SessionID`, `Duration`, `SecondsRemaining`, and the command `Disconnect()` |
 
 RADIUS mode:
@@ -38,10 +39,18 @@ RADIUS mode:
 - The password goes to the server as PAP. The `Session-Timeout` and `Idle-Timeout` of the Access-Accept replace `X_UBBF_SessionTimeout` and `X_UBBF_IdleTimeout` for that session.
 - `radius-client` reads `/etc/radcli/dictionary`, which the feed copy of the uspot package installs.
 
+UAM mode:
+
+- A client without a session that asks for `/hotspot` gets a redirect to `URL` with the parameters of the UAM convention: `res`, `uamip`, `uamport`, `challenge`, `mac`, `ip`, `called`, `nasid`, `sessionid`, and where they apply `timeleft`, `userurl`, `reply` and `reason`. With a `Secret` the URL ends in `md`, the MD5 of the URL and the secret.
+- The login server sends the client to `http://<uamip>:<uamport>/logon` with `username` and either `response` (CHAP) or `password` (hidden with the MD5 of the challenge and the secret). The device asks the RADIUS server of `X_UBBF_RADIUS` and sends the client back to `URL` with `res=success`, `reject` or `failed`. `/logoff` ends the session.
+- The client must reach the login server without a session, so its address belongs in `AllowedList`. The server cannot use HTTP port 80, which the redirect to the portal page takes.
+- The firewall hook claims the UAM port on the captive interface as well.
+- The challenge of a client is the MD5 of the device identity (OUI and serial number) and the MAC address of the client.
+
 Differences from TR-181:
 
 - `AllowedList` takes IP addresses and prefixes only; a host name is refused. A client without a session reaches these destinations on every protocol and port except TCP port 80, which the redirect to the portal page takes first.
-- With `ClickToContinue` the portal page is local, so an empty `URL` is not `Error_URLEmpty`.
+- With `ClickToContinue` and `RADIUS` the portal page is local, so an empty `URL` is not `Error_URLEmpty`.
 - The portal holds back all traffic of a client that is not authenticated, not only HTTP on port 80.
 
 ## Firewall
@@ -68,4 +77,4 @@ The handler finds the MAC address of a client through `uspotfilter peer_lookup`,
 
 ## Tests
 
-`tests/captiveportal.uc` covers the handler, the render and the pages on the host.
+`tests/captiveportal.uc` covers the handler, the render and the pages on the host. `tests/lib/uam.uc` stands in for the `uam` module of the uspot package.

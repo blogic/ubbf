@@ -83,14 +83,16 @@ function clients_numbered() {
  * Tells if the configuration lets the portal run.
  *
  * @param {object} cfg - Device.CaptivePortal with its defaults
- * @returns {boolean} True when the portal is enabled, has an interface
- *   and, for RADIUS, a server with its secret
+ * @returns {boolean} True when the portal is enabled, has an interface,
+ *   for RADIUS and UAM a server with its secret, and for UAM a URL
  */
 function portal_configured(cfg) {
 	if (!ubbf.to_bool(cfg.Enable) || !cfg.X_UBBF_Interface)
 		return false;
-	if (cfg.X_UBBF_AuthMode != 'RADIUS')
+	if (cfg.X_UBBF_AuthMode != 'RADIUS' && cfg.X_UBBF_AuthMode != 'UAM')
 		return true;
+	if (cfg.X_UBBF_AuthMode == 'UAM' && !cfg.URL)
+		return false;
 
 	return !!cfg.X_UBBF_RADIUS?.ServerAddress && !!cfg.X_UBBF_RADIUS?.Secret;
 }
@@ -105,7 +107,9 @@ function portal_get(ctx) {
 	let cfg = { ...schema_defaults('CaptivePortal'), ...(ctx.config ?? {}) };
 	let status = 'Disabled';
 
-	if (ubbf.to_bool(cfg.Enable))
+	if (ubbf.to_bool(cfg.Enable) && cfg.X_UBBF_AuthMode == 'UAM' && !cfg.URL)
+		status = 'Error_URLEmpty';
+	else if (ubbf.to_bool(cfg.Enable))
 		status = (portal_configured(cfg) && state_fetch()) ? 'Enabled' : 'Error';
 
 	return { ...cfg, Status: status };
@@ -152,7 +156,7 @@ function portal_set(ctx) {
 
 /**
  * Firewall hook of Device.CaptivePortal: opens the port of the portal page
- * on the captive interface.
+ * on the captive interface, and for UAM the port of the logon requests.
  *
  * @param {object} inst - Stored Device.CaptivePortal, empty when absent
  * @param {object} root - Configuration tree
@@ -169,7 +173,7 @@ function portal_firewall(inst, root, path) {
 	if (!name)
 		return null;
 
-	return [ {
+	let claims = [ {
 		type: 'Service',
 		alias: sprintf('cpe-captiveportal-http-%s', name),
 		Interface: cfg.X_UBBF_Interface,
@@ -177,6 +181,20 @@ function portal_firewall(inst, root, path) {
 		DestPort: '80',
 		Action: 'Accept'
 	} ];
+
+	if (cfg.X_UBBF_AuthMode != 'UAM')
+		return claims;
+
+	push(claims, {
+		type: 'Service',
+		alias: sprintf('cpe-captiveportal-uam-%s', name),
+		Interface: cfg.X_UBBF_Interface,
+		Protocol: '6',
+		DestPort: cfg.X_UBBF_UAM?.Port ?? schema_defaults('CaptivePortal_UAM').Port,
+		Action: 'Accept'
+	});
+
+	return claims;
 }
 
 /**
@@ -242,6 +260,10 @@ model['Device.CaptivePortal'] = {
 
 model['Device.CaptivePortal.X_UBBF_RADIUS'] = {
 	schema: schema('CaptivePortal_RADIUS')
+};
+
+model['Device.CaptivePortal.X_UBBF_UAM'] = {
+	schema: schema('CaptivePortal_UAM')
 };
 
 model['Device.CaptivePortal.X_UBBF_Client'] = {

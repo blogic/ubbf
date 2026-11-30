@@ -7,7 +7,8 @@
 
 import * as ubus from 'ubus';
 import { cursor } from 'uci';
-import { readfile } from 'fs';
+import { readfile, open } from 'fs';
+import * as uam from 'uam';
 
 const USPOT = 'captive';
 const PORTAL_PATH = '/hotspot';
@@ -15,6 +16,7 @@ const BODY_MAX = 4096;
 const ARP_TABLE = '/proc/net/arp';
 const ARP_INCOMPLETE = '00:00:00:00:00:00';
 const MAPPED_PREFIX = '::ffff:';
+const UAM_PORT_DEFAULT = 3990;
 
 const HTML_ENTITIES = {
 	'&': '&amp;',
@@ -234,6 +236,23 @@ function login_reply(request, form) {
 }
 
 /**
+ * Sends a redirect.
+ *
+ * @param {object} request - uwsd request
+ * @param {string} location - Target URL
+ * @returns {*} Result of the reply
+ */
+function redirect_reply(request, location) {
+	return request.reply({
+		'Status': '302 Found',
+		'Location': location,
+		'Content-Type': 'text/html',
+		'Cache-Control': 'no-store',
+		'Connection': 'close'
+	}, '');
+}
+
+/**
  * Sends a client that asked for another page to the portal page.
  *
  * @param {object} request - uwsd request
@@ -247,21 +266,31 @@ function portal_redirect(request, uri) {
 	if (index(local, ':') >= 0)
 		local = `[${local}]`;
 
-	return request.reply({
-		'Status': '302 Found',
-		'Location': `http://${local}${PORTAL_PATH}?redir=${url_encode(`http://${host}${uri}`)}`,
-		'Content-Type': 'text/html',
-		'Cache-Control': 'no-store',
-		'Connection': 'close'
-	}, '');
+	return redirect_reply(request, `http://${local}${PORTAL_PATH}?redir=${url_encode(`http://${host}${uri}`)}`);
+}
+
+/**
+ * Makes a session id in the form uspot uses, 16 hex digits.
+ *
+ * @returns {string} Session id
+ */
+function session_id_new() {
+	let random = open('/dev/urandom', 'r');
+	let id = hexenc(random.read(8));
+
+	random.close();
+
+	return id;
 }
 
 /**
  * Identifies the client of a request and reads its session from uspot.
  *
  * @param {object} request - uwsd request
- * @returns {object|null} `{ mac, ip, connected, sessionid }`, null when the
- *   client has no MAC address or uspot does not serve the portal
+ * @returns {object|null} `{ mac, ip, connected, sessionid,
+ *   seconds_remaining }`, null when the client has no MAC address or uspot
+ *   does not serve the portal. A client without a session gets a new
+ *   session id
  */
 function client_context(request) {
 	let info = request.info();
@@ -277,36 +306,59 @@ function client_context(request) {
 	if (!session)
 		return null;
 
-	return { mac, ip, connected: length(session) > 0, sessionid: session.sessionid };
+	return {
+		mac, ip,
+		connected: length(session) > 0,
+		sessionid: session.sessionid ?? session_id_new(),
+		seconds_remaining: session.seconds_remaining
+	};
 }
 
 /**
- * Authenticates a client and opens the firewall for it. uspot accepts a
- * click-to-continue client as it is, and asks the RADIUS server about a
- * user name and a password.
+ * Asks uspot to authenticate a client. uspot accepts a click-to-continue
+ * client as it is, and asks the RADIUS server about a user name and a
+ * password.
  *
  * @param {object} client - Client context
- * @param {object} credentials - `{ username, password }`, empty for
- *   click-to-continue
- * @returns {boolean} True when the client has access
+ * @param {object} credentials - `{ username, password }` and for UAM
+ *   `{ challenge, reqdata }`, empty for click-to-continue
+ * @returns {object|null} Reply with `access-accept` and the RADIUS
+ *   `reply`, null when uspot got no answer
  */
-function client_accept(client, credentials) {
-	let auth = spot_call('uspot', 'client_auth', {
+function client_auth(client, credentials) {
+	return spot_call('uspot', 'client_auth', {
 		uspot: USPOT,
 		address: client.mac,
 		client_ip: client.ip,
+		sessionid: client.sessionid,
 		...credentials
 	});
+}
 
-	if (!+auth?.['access-accept'])
-		return false;
-
+/**
+ * Opens the firewall for a client that uspot authenticated.
+ *
+ * @param {object} client - Client context
+ * @returns {boolean} True when the client has access
+ */
+function client_enable(client) {
 	// client_enable answers with a status alone. ubus.error() keeps the
 	// error of an earlier call until it is read, so read it first.
 	ubus.error();
 	spot_call('uspot', 'client_enable', { uspot: USPOT, address: client.mac });
 
 	return !ubus.error();
+}
+
+/**
+ * Authenticates a client and opens the firewall for it.
+ *
+ * @param {object} client - Client context
+ * @param {object} credentials - As for client_auth()
+ * @returns {boolean} True when the client has access
+ */
+function client_accept(client, credentials) {
+	return !!+client_auth(client, credentials)?.['access-accept'] && client_enable(client);
 }
 
 /**
@@ -347,6 +399,135 @@ function login_serve(request, client, form) {
 }
 
 /**
+ * Returns the challenge of a client: the MD5 of the configured value and
+ * the MAC address, as hex digits.
+ *
+ * @param {object} cfg - uspot section
+ * @param {object} client - Client context
+ * @returns {string} Challenge
+ */
+function uam_challenge(cfg, client) {
+	return uam.md5(cfg.challenge ?? '', client.mac);
+}
+
+/**
+ * Builds the URL that sends a client to the remote login server, with the
+ * parameters of the UAM convention. With a UAM secret the URL ends in its
+ * checksum.
+ *
+ * @param {object} request - uwsd request
+ * @param {object} cfg - uspot section
+ * @param {object} client - Client context
+ * @param {string} res - already, success, reject, notyet, logoff or failed
+ * @param {object} extra - Optional `reason`, `userurl` and `reply`
+ * @returns {string} URL
+ */
+function uam_url(request, cfg, client, res, extra) {
+	let url = cfg.uam_server +
+		'?res=' + res +
+		'&uamip=' + address_plain(request.info().local_address) +
+		'&uamport=' + (cfg.uam_port ?? UAM_PORT_DEFAULT) +
+		'&challenge=' + uam_challenge(cfg, client) +
+		'&mac=' + client.mac +
+		'&ip=' + client.ip +
+		'&called=' + cfg.nasmac +
+		'&nasid=' + url_encode(cfg.nasid) +
+		'&sessionid=' + client.sessionid;
+
+	if (extra.reason)
+		url += '&reason=' + extra.reason;
+	if (client.seconds_remaining)
+		url += '&timeleft=' + client.seconds_remaining;
+	if (extra.userurl)
+		url += '&userurl=' + url_encode(extra.userurl);
+	if (extra.reply)
+		url += '&reply=' + url_encode(extra.reply);
+	if (cfg.uam_secret)
+		url += '&md=' + uam.md5(url, cfg.uam_secret);
+
+	return url;
+}
+
+/**
+ * Handles the logon request that the remote login server sends a client
+ * to. The password comes as a CHAP response, or as text that the UAM
+ * secret hides.
+ *
+ * @param {object} request - uwsd request
+ * @param {object} cfg - uspot section
+ * @param {object} client - Client context
+ * @param {object} query - Query values
+ * @returns {*} Result of the reply
+ */
+function uam_logon(request, cfg, client, query) {
+	if (!query.username)
+		return page_reply(request, '400 Bad Request', 'Bad request', '');
+	if (client.connected)
+		return redirect_reply(request, uam_url(request, cfg, client, 'already', {}));
+
+	let challenge = uam_challenge(cfg, client);
+	let credentials = { username: query.username };
+
+	if (query.response) {
+		credentials.password = query.response;
+		credentials.challenge = cfg.uam_secret ? uam.chap_challenge(challenge, cfg.uam_secret) : challenge;
+	} else if (query.password != null) {
+		credentials.password = cfg.uam_secret ? uam.password(challenge, query.password, cfg.uam_secret) : query.password;
+	}
+
+	let auth = client_auth(client, credentials);
+	let reply = auth?.reply?.['Reply-Message'];
+
+	if (!length(auth))
+		return redirect_reply(request, uam_url(request, cfg, client, 'failed', { reason: 'other' }));
+	if (!+auth['access-accept'] || !client_enable(client))
+		return redirect_reply(request, uam_url(request, cfg, client, 'reject', { reply }));
+
+	return redirect_reply(request, uam_url(request, cfg, client, 'success', { reply }));
+}
+
+/**
+ * Handles the logoff request: ends the session of the client.
+ *
+ * @param {object} request - uwsd request
+ * @param {object} cfg - uspot section
+ * @param {object} client - Client context
+ * @returns {*} Result of the reply
+ */
+function uam_logoff(request, cfg, client) {
+	spot_call('uspot', 'client_remove', { uspot: USPOT, address: client.mac });
+
+	return redirect_reply(request, uam_url(request, cfg, { ...client, seconds_remaining: null }, 'logoff', {}));
+}
+
+/**
+ * Serves a request on the UAM port.
+ *
+ * @param {object} request - uwsd request
+ * @param {object} cfg - uspot section
+ * @param {string} path - Request path
+ * @param {object} query - Query values
+ * @returns {*} Result of the reply
+ */
+function uam_serve(request, cfg, path, query) {
+	let client = client_context(request);
+
+	if (!client)
+		return unavailable_reply(request);
+
+	switch (path) {
+	case '/logon':
+	case '/login':
+		return uam_logon(request, cfg, client, query);
+	case '/logoff':
+	case '/logout':
+		return uam_logoff(request, cfg, client);
+	}
+
+	return page_reply(request, '404 Not Found', 'Not found', '');
+}
+
+/**
  * Serves the portal page for a GET or a completed POST.
  *
  * @param {object} request - uwsd request
@@ -355,13 +536,17 @@ function login_serve(request, client, form) {
  */
 function portal_serve(request, form) {
 	let client = client_context(request);
+	let cfg = cursor().get_all('uspot', USPOT);
 
-	if (!client)
+	if (!client || !cfg)
 		return unavailable_reply(request);
+	if (cfg.auth_mode == 'uam')
+		return redirect_reply(request, uam_url(request, cfg, client,
+			client.connected ? 'already' : 'notyet', { userurl: form.redir }));
 	if (client.connected)
 		return connected_reply(request, form);
 
-	switch (cursor().get('uspot', USPOT, 'auth_mode')) {
+	switch (cfg.auth_mode) {
 	case 'click-to-continue':
 		return click_serve(request, client, form);
 	case 'radius':
@@ -382,6 +567,10 @@ function portal_serve(request, form) {
  */
 export function onRequest(request, method, uri) {
 	let parts = split(uri, '?', 2);
+	let cfg = cursor().get_all('uspot', USPOT);
+
+	if (cfg?.auth_mode == 'uam' && request.info().local_port == int(cfg.uam_port ?? UAM_PORT_DEFAULT))
+		return uam_serve(request, cfg, rtrim(parts[0], '/'), form_parse(parts[1]));
 
 	if (rtrim(parts[0], '/') != PORTAL_PATH)
 		return portal_redirect(request, uri);

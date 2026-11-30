@@ -11,7 +11,8 @@ import * as ubus from 'ubus';
 
 const USPOT = 'captive';
 
-let iface = cursor().get('uspot', USPOT, 'interface');
+let uci = cursor();
+let iface = uci.get('uspot', USPOT, 'interface');
 if (!iface)
 	exit(0);
 
@@ -37,6 +38,21 @@ listen :80 {
 	idle-timeout 30000;
 	# A login waits for the RADIUS server, up to 5 s and one retry; uwsd
 	# allows a script backend 10 s by default.
+	transfer-timeout 30000;
+}
+`);
+
+// The remote login server of UAM sends the client to this port with its
+// credentials.
+if (uci.get('uspot', USPOT, 'auth_mode') == 'uam')
+	print(`
+listen :${int(uci.get('uspot', USPOT, 'uam_port') ?? 3990)} {
+	# ifindex ${ifindex}
+	bind-device ${sprintf('%J', device)};
+
+	use-backend captiveportal;
+
+	idle-timeout 30000;
 	transfer-timeout 30000;
 }
 `);

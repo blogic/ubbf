@@ -10,7 +10,8 @@ include('./shared.uc', { captiveportal });
 
 const AUTH_MODES = {
 	ClickToContinue: 'click-to-continue',
-	RADIUS: 'radius'
+	RADIUS: 'radius',
+	UAM: 'uam'
 };
 
 /**
@@ -28,17 +29,49 @@ function nas_identity() {
 }
 
 /**
+ * Tells if the mode of the portal asks a RADIUS server.
+ *
+ * @param {object} portal - Device.CaptivePortal config
+ * @returns {boolean} True for RADIUS and UAM
+ */
+function radius_mode(portal) {
+	return portal.X_UBBF_AuthMode == 'RADIUS' || portal.X_UBBF_AuthMode == 'UAM';
+}
+
+/**
  * Tells if the RADIUS settings let uspot start: without a server and its
  * secret uspot refuses its whole configuration.
  *
+ * UAM needs the URL of the login server as well.
+ *
  * @param {object} portal - Device.CaptivePortal config
- * @returns {boolean} True for another mode, or for RADIUS with a server
+ * @returns {boolean} True for click-to-continue, or with what RADIUS or
+ *   UAM needs
  */
 function radius_usable(portal) {
-	if (portal.X_UBBF_AuthMode != 'RADIUS')
+	if (!radius_mode(portal))
 		return true;
+	if (portal.X_UBBF_AuthMode == 'UAM' && !portal.URL)
+		return false;
 
 	return !!portal.X_UBBF_RADIUS?.ServerAddress && !!portal.X_UBBF_RADIUS?.Secret;
+}
+
+/**
+ * Writes the UAM options of the uspot section.
+ *
+ * @param {string} section - UCI path of the uspot section
+ * @param {object} portal - Device.CaptivePortal config
+ */
+function uam_render(section, portal) {
+	uci_set_string(output, `${section}.uam_server`, portal.URL);
+	uci_set_number(output, `${section}.uam_port`, ubbf_to_int(portal.X_UBBF_UAM?.Port) ?? 3990);
+	// The challenge of a client is the MD5 of this value and its MAC
+	// address. It is no secret: the login server gets it in the URL.
+	uci_set_string(output, `${section}.challenge`, nas_identity().id);
+
+	if (portal.X_UBBF_UAM?.Secret)
+		uci_set_secret(output, `${section}.uam_secret`, portal.X_UBBF_UAM.Secret);
 }
 
 /**
@@ -168,8 +201,10 @@ function render_config() {
 	uci_set_number(output, `${section}.idle_timeout`, ubbf_to_int(portal.X_UBBF_IdleTimeout) ?? 600);
 	uci_set_number(output, `${section}.session_timeout`, ubbf_to_int(portal.X_UBBF_SessionTimeout) ?? 0);
 
-	if (portal.X_UBBF_AuthMode == 'RADIUS')
+	if (radius_mode(portal))
 		radius_render(section, portal.X_UBBF_RADIUS);
+	if (portal.X_UBBF_AuthMode == 'UAM')
+		uam_render(section, portal);
 
 	firewall_render(network, csv_to_list(portal.AllowedList ?? ''));
 }

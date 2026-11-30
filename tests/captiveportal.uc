@@ -1,11 +1,13 @@
 // Host test of the captiveportal module: Status, the firewall hook, the
 // client rows and Disconnect(), the render of uspot and fw4, and the pages
-// of the uwsd backend. A ubus mock answers for uspot and uspotfilter.
+// of the uwsd backend, with the UAM redirects. A ubus mock answers for
+// uspot and uspotfilter.
 'use strict';
 
 import { describe, it, assert, mock, beforeEach } from 'utest';
 import { state_clear } from 'test_env';
 import * as ubbf from 'ubbf';
+import * as digest from 'digest';
 import { generate } from 'ubbf.render.renderer';
 import { onRequest, onBody } from '/usr/share/ucode/ubbf/modules/captiveportal/files/usr/share/ucode/ubbf/captiveportal/uwsd-handler.uc';
 
@@ -23,7 +25,7 @@ const api = {
 	ubbf,
 	utils: {},
 	schema: (k) => k,
-	schema_defaults: (k) => ({ ...DEFAULTS }),
+	schema_defaults: (k) => (k == 'CaptivePortal_UAM') ? { Port: '3990', Secret: '' } : { ...DEFAULTS },
 	model: {},
 	operations: {}
 };
@@ -84,7 +86,7 @@ function spot_set(state) {
 				state.clients[data.address] = { sessionid: 's1', client_ip: '192.168.100.50', duration: 0 };
 				return null;
 			case 'client_remove':
-				delete state.clients[data.address];
+				delete state.clients?.[data.address];
 				return null;
 			}
 
@@ -96,11 +98,14 @@ function spot_set(state) {
 	return calls;
 }
 
-function request_new(body_headers) {
+function request_new(body_headers, local_port) {
 	let request = {
 		store: null,
 		sent: null,
-		info: () => ({ peer_address: '::ffff:192.168.100.50', local_address: '::ffff:192.168.100.1', local_device: 'br-guest' }),
+		info: () => ({
+			peer_address: '::ffff:192.168.100.50', local_address: '::ffff:192.168.100.1',
+			local_device: 'br-guest', local_port: local_port ?? 80
+		}),
 		header: (name) => body_headers?.[name],
 		data: function(...args) {
 			if (length(args))
@@ -114,6 +119,30 @@ function request_new(body_headers) {
 	};
 
 	return request;
+}
+
+const UAM_SECTION = {
+	'.type': 'uspot', auth_mode: 'uam', uam_server: 'http://172.16.100.3:3991/', uam_port: '3990',
+	uam_secret: 'uamsecret', challenge: 'AABBCC000001', nasid: 'ubbf-testbed', nasmac: 'AA-BB-CC-00-00-01'
+};
+const CHALLENGE = uc(digest.md5(UAM_SECTION.challenge + MAC));
+
+function uam_set() {
+	mock.global.patch('uci', { data: { uspot: { captive: UAM_SECTION } } });
+}
+
+/**
+ * Hides a password the way a UAM login server does: XOR with the MD5 of
+ * the challenge bytes and the UAM secret.
+ */
+function password_hide(password) {
+	let key = hexdec(digest.md5(hexdec(CHALLENGE) + UAM_SECTION.uam_secret));
+	let hidden = '';
+
+	for (let i = 0; i < length(password); i++)
+		hidden += chr(ord(password, i) ^ ord(key, i));
+
+	return hexenc(hidden);
 }
 
 beforeEach(() => {
@@ -136,6 +165,25 @@ describe('captiveportal data model', () => {
 		assert.match('Error', portal.get({ config: radius }).Status);
 		assert.match('Error', portal.get({ config: { ...radius, X_UBBF_RADIUS: { ServerAddress: '172.16.100.1' } } }).Status);
 		assert.match('Enabled', portal.get({ config: { ...radius, X_UBBF_RADIUS: { ServerAddress: '172.16.100.1', Secret: 's' } } }).Status);
+	});
+
+	it('reports Error_URLEmpty for UAM without a URL', () => {
+		spot_set({});
+		let uam = { ...ENABLED, X_UBBF_AuthMode: 'UAM', X_UBBF_RADIUS: { ServerAddress: '172.16.100.1', Secret: 's' } };
+
+		assert.match('Error_URLEmpty', portal.get({ config: uam }).Status);
+		assert.match('Enabled', portal.get({ config: { ...uam, URL: 'http://172.16.100.3:3991/' } }).Status);
+	});
+
+	it('claims the UAM port as well in UAM mode', () => {
+		let uam = {
+			...ENABLED, X_UBBF_AuthMode: 'UAM', URL: 'http://172.16.100.3:3991/',
+			X_UBBF_RADIUS: { ServerAddress: '172.16.100.1', Secret: 's' }
+		};
+		let claims = portal.firewall(uam, config(uam), 'Device.CaptivePortal');
+
+		assert.match([ '80', '3990' ], map(claims, (c) => c.DestPort));
+		assert.match('4000', portal.firewall({ ...uam, X_UBBF_UAM: { Port: '4000' } }, config(uam), '')[1].DestPort);
 	});
 
 	it('reports Error while uspot is down', () => {
@@ -234,6 +282,23 @@ describe('captiveportal render', () => {
 		assert.match(false, !!match(out.uci_masked, /authsecret|acctsecret/));
 	});
 
+	it('renders the UAM options with the RADIUS servers', () => {
+		let out = generate(config({
+			...ENABLED, X_UBBF_AuthMode: 'UAM', URL: 'http://172.16.100.3:3991/',
+			X_UBBF_RADIUS: { ServerAddress: '172.16.100.1', Secret: 'authsecret' },
+			X_UBBF_UAM: { Secret: 'uamsecret' }
+		}), []);
+
+		assert.match(true, !!match(out.uci, /uspot\.captive\.auth_mode='uam'/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.uam_server='http:\/\/172\.16\.100\.3:3991\/'/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.uam_port=3990/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.auth_server='172\.16\.100\.1'/));
+		assert.match(true, !!match(out.uci, /uspot\.captive\.uam_secret='uamsecret'/));
+		assert.match(false, !!match(out.uci_masked, /uamsecret/));
+		assert.match(false, !!match(generate(config({ ...ENABLED, X_UBBF_AuthMode: 'UAM',
+			X_UBBF_RADIUS: { ServerAddress: '172.16.100.1', Secret: 's' } }), []).uci, /uspot\.captive/));
+	});
+
 	it('renders no portal for RADIUS without a server', () => {
 		let uci = generate(config({ ...ENABLED, X_UBBF_AuthMode: 'RADIUS' }), []).uci;
 
@@ -273,7 +338,8 @@ describe('captiveportal pages', () => {
 		assert.match('200 OK', request.sent.headers.Status);
 		assert.match(true, index(request.sent.body, 'id="connected"') >= 0);
 		assert.match([ 'client_auth', 'client_enable' ], map(slice(calls, -2), (c) => c.method));
-		assert.match({ uspot: 'captive', address: MAC, client_ip: '192.168.100.50' }, calls[-2].data);
+		assert.match('192.168.100.50', calls[-2].data.client_ip);
+		assert.match(null, calls[-2].data.username);
 
 		request = request_new({});
 		onRequest(request, 'GET', '/hotspot');
@@ -323,8 +389,54 @@ describe('captiveportal pages', () => {
 		onRequest(request, 'POST', '/hotspot');
 		onBody(request, 'action=radius&username=testuser&password=testpass');
 		assert.match(true, index(request.sent.body, 'id="connected"') >= 0);
-		assert.match({ uspot: 'captive', address: MAC, client_ip: '192.168.100.50', username: 'testuser', password: 'testpass' },
-			calls[-2].data);
+		assert.match('testuser', calls[-2].data.username);
+		assert.match('testpass', calls[-2].data.password);
+	});
+
+	it('sends a UAM client to the login server with a checked URL', () => {
+		uam_set();
+		spot_set({ mac: MAC });
+		let request = request_new({});
+
+		onRequest(request, 'GET', '/hotspot?redir=http%3A%2F%2Fexample.org%2F');
+		assert.match('302 Found', request.sent.headers.Status);
+
+		let m = match(request.sent.headers.Location, /^(.*)&md=([0-9A-F]{32})$/);
+
+		assert.match(uc(digest.md5(m[1] + 'uamsecret')), m[2]);
+		assert.match(true, index(m[1], 'http://172.16.100.3:3991/?res=notyet&uamip=192.168.100.1&uamport=3990&challenge=' + CHALLENGE) == 0);
+		assert.match(true, index(m[1], `&mac=${MAC}&ip=192.168.100.50&called=AA-BB-CC-00-00-01&nasid=ubbf-testbed&sessionid=`) > 0);
+		assert.match(true, index(m[1], '&userurl=http%3A%2F%2Fexample.org%2F') > 0);
+	});
+
+	it('logs a UAM client on with a hidden password and off again', () => {
+		uam_set();
+		let state = { mac: MAC, password: 'testpass' };
+		let calls = spot_set(state);
+		let request = request_new({}, 3990);
+
+		onRequest(request, 'GET', `/logon?username=testuser&password=${password_hide('wrong')}`);
+		assert.match(true, index(request.sent.headers.Location, '?res=reject&') > 0);
+		assert.match(null, state.clients);
+
+		request = request_new({}, 3990);
+		onRequest(request, 'GET', `/logon?username=testuser&password=${password_hide('testpass')}`);
+		assert.match(true, index(request.sent.headers.Location, '?res=success&') > 0);
+		assert.match('testpass', calls[-2].data.password);
+		assert.match(1, length(state.clients));
+
+		request = request_new({});
+		onRequest(request, 'GET', '/hotspot');
+		assert.match(true, index(request.sent.headers.Location, '?res=already&') > 0);
+
+		request = request_new({}, 3990);
+		onRequest(request, 'GET', '/logoff');
+		assert.match(true, index(request.sent.headers.Location, '?res=logoff&') > 0);
+		assert.match(0, length(state.clients));
+
+		request = request_new({}, 3990);
+		onRequest(request, 'GET', '/other');
+		assert.match('404 Not Found', request.sent.headers.Status);
 	});
 
 	it('refuses a body that is too large', () => {

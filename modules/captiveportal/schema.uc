@@ -37,7 +37,23 @@ schemas.CaptivePortal = {
         'AllowedList': { list: true },
         'URL': { max_length: 2048 },
         'X_UBBF_Interface': { max_length: 256 },
-        'X_UBBF_AuthMode': { enum: [ 'ClickToContinue', 'RADIUS' ] }
+        'X_UBBF_AuthMode': { enum: [ 'ClickToContinue', 'RADIUS', 'UAM' ] }
+    }
+};
+
+schemas.CaptivePortal_UAM = {
+    path: 'Device.CaptivePortal.X_UBBF_UAM.',
+    schema: {
+        'Port': dm_type.UINT | dm_type.WRITABLE,
+        'Secret': dm_type.STRING | dm_type.WRITABLE
+    },
+    defaults: {
+        'Port': '3990',
+        'Secret': ''
+    },
+    constraints: {
+        'Port': { min: 1, max: 65535 },
+        'Secret': { secured: true, max_length: 64 }
     }
 };
 
