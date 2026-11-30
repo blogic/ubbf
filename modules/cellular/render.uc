@@ -129,10 +129,8 @@ function render_config() {
 
 		let name = iface.Name;
 
-		// ip.uc bound the section to the modem's netdev through ifname; the
-		// proto owns the netdev itself and takes the modem's sysfs path in
-		// device instead.
-		uci_delete(output, `network.${name}.ifname`);
+		// ip.uc set device to the modem's netdev; the proto owns the netdev
+		// itself and takes the modem's sysfs path in device instead.
 		uci_set_string(output, `network.${name}.proto`, 'modemmanager');
 		uci_set_string(output, `network.${name}.device`, device);
 

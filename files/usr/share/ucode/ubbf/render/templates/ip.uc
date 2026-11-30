@@ -188,7 +188,7 @@ function render_config() {
 			if (device_ref)
 				uci_set_string(output, `network.${name6}.device`, device_ref);
 			else if (device)
-				uci_set_string(output, `network.${name6}.ifname`, device);
+				uci_set_string(output, `network.${name6}.device`, device);
 
 			uci_set_string(output, `network.${name6}.proto`, 'dhcpv6');
 			uci_set_boolean(output, `network.${name6}.accept_ra`, true);
@@ -300,7 +300,7 @@ function render_config() {
 			uci_named_section(output, `network.${name}`, 'interface');
 
 			if (device)
-				uci_set_string(output, `network.${name}.ifname`, device);
+				uci_set_string(output, `network.${name}.device`, device);
 
 			uci_set_boolean(output, `network.${name}.disabled`, !enabled);
 
