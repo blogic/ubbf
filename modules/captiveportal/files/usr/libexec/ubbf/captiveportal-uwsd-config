@@ -1,0 +1,39 @@
+#!/usr/bin/ucode
+'use strict';
+
+// Writes the uwsd configuration of the portal pages to stdout, and nothing
+// while the captive network is down: the listener binds to the device of
+// that network, so the LAN web UI keeps port 80 on its own device.
+
+import { cursor } from 'uci';
+import { readfile } from 'fs';
+import * as ubus from 'ubus';
+
+const USPOT = 'captive';
+
+let iface = cursor().get('uspot', USPOT, 'interface');
+if (!iface)
+	exit(0);
+
+let status = ubus.call({ object: `network.interface.${iface}`, method: 'status', data: {} });
+let device = status?.up ? (status.l3_device ?? status.device) : null;
+if (!device)
+	exit(0);
+
+// The ifindex line changes the file when netifd creates the device again,
+// so that uwsd binds the listener to the new device.
+let ifindex = trim(readfile(`/sys/class/net/${device}/ifindex`) ?? '?');
+
+print(`backend captiveportal {
+	run-script /usr/share/ucode/ubbf/captiveportal/uwsd-handler.uc;
+}
+
+listen :80 {
+	# ifindex ${ifindex}
+	bind-device ${sprintf('%J', device)};
+
+	use-backend captiveportal;
+
+	idle-timeout 30000;
+}
+`);

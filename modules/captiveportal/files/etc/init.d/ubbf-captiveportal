@@ -1,0 +1,56 @@
+#!/bin/sh /etc/rc.common
+
+START=81
+USE_PROCD=1
+
+. /lib/functions/uwsd.sh
+
+extra_command "daemons_restart" "Restart uspotfilter and uspot with the rendered configuration"
+
+portal_conf_set() {
+	local conf
+
+	conf="$(/usr/libexec/ubbf/captiveportal-uwsd-config)"
+	if [ -z "$conf" ]; then
+		uwsd_conf_del ubbf-captiveportal
+		return
+	fi
+
+	echo "$conf" | uwsd_conf_set ubbf-captiveportal
+}
+
+start_service() {
+	portal_conf_set
+}
+
+reload_service() {
+	portal_conf_set
+}
+
+stop_service() {
+	uwsd_conf_del ubbf-captiveportal
+}
+
+# uspotfilter and uspot read their configuration only when they start, and
+# their init scripts have no reload trigger. A restart ends every session,
+# so it runs only when the uspot package changes.
+daemons_restart() {
+	/etc/init.d/uspot enabled || return 0
+
+	/etc/init.d/uspotfilter restart
+	/etc/init.d/uspot restart
+}
+
+service_triggers() {
+	local iface
+
+	iface="$(uci -q get uspot.captive.interface)"
+
+	procd_open_trigger
+	procd_add_config_trigger "config.change" "uspot" /etc/init.d/ubbf-captiveportal daemons_restart
+	procd_close_trigger
+
+	# The listener binds to the device of the captive network, which
+	# exists only while the interface is up.
+	[ -n "$iface" ] && procd_add_reload_interface_trigger "$iface"
+}
